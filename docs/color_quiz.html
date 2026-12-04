@@ -12575,7 +12575,7 @@ var HARMONY_PRACTICE_DATABASE = [
             render();
 
             const speechName = (item.ruby && item.ruby.trim()) ? item.ruby : item.clean_name;
-            const questionSpeech = `問題。${speechName}。`;
+            const questionSpeech = `${speechName}。`;
 
             speakAudioText(questionSpeech, currentToken, () => {
                 if (!audioIsPlaying || audioSessionToken !== currentToken) return;
@@ -12591,7 +12591,7 @@ var HARMONY_PRACTICE_DATABASE = [
                     render();
 
                     const pccsSpeech = formatPccsForSpeech(item.pccs);
-                    const answerSpeech = `正解は、${pccsSpeech}。`;
+                    const answerSpeech = `${pccsSpeech}。`;
 
                     speakAudioText(answerSpeech, currentToken, () => {
                         if (!audioIsPlaying || audioSessionToken !== currentToken) return;
@@ -12615,7 +12615,7 @@ var HARMONY_PRACTICE_DATABASE = [
             render();
 
             const pccsSpeech = formatPccsForSpeech(item.pccs);
-            const questionSpeech = `問題。PCCS、${pccsSpeech}。`;
+            const questionSpeech = `${pccsSpeech}。`;
 
             speakAudioText(questionSpeech, currentToken, () => {
                 if (!audioIsPlaying || audioSessionToken !== currentToken) return;
@@ -12630,7 +12630,7 @@ var HARMONY_PRACTICE_DATABASE = [
                     audioPhase = 'answer';
                     render();
 
-                    const answerSpeech = `正解は、${item.speechNames}。`;
+                    const answerSpeech = `${item.speechNames}。`;
 
                     speakAudioText(answerSpeech, currentToken, () => {
                         if (!audioIsPlaying || audioSessionToken !== currentToken) return;
@@ -17727,14 +17727,22 @@ ${exam.colorQuestion.explanation}
 
         // フェーズ表示バッジ
         let phaseBadgeHtml = '';
-        let phaseQuestionLabel = '出題中';
-        if (audioPattern === 'name_to_pccs') phaseQuestionLabel = '色名を出題中';
-        else if (audioPattern === 'pccs_to_names') phaseQuestionLabel = 'PCCS記号を出題中';
-        else phaseQuestionLabel = '由来を出題中';
+        let phaseQuestionLabel = '色名';
+        let phaseAnswerLabel = 'PCCS';
+        if (audioPattern === 'name_to_pccs') {
+            phaseQuestionLabel = '色名';
+            phaseAnswerLabel = 'PCCS';
+        } else if (audioPattern === 'pccs_to_names') {
+            phaseQuestionLabel = 'PCCS';
+            phaseAnswerLabel = '色名一覧';
+        } else {
+            phaseQuestionLabel = '由来';
+            phaseAnswerLabel = '色名＆PCCS';
+        }
 
         if (audioPhase === 'origin') {
             phaseBadgeHtml = `<span style="background:#dbeafe; color:#1d4ed8; border:1px solid #93c5fd; font-size:0.75rem; font-weight:800; padding:4px 10px; border-radius:20px; display:inline-flex; align-items:center; gap:4px;">
-                <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#2563eb;"></span> 🔊 ${phaseQuestionLabel}...
+                <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#2563eb;"></span> 🔊 ${phaseQuestionLabel}
             </span>`;
         } else if (audioPhase === 'pause') {
             phaseBadgeHtml = `<span style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; font-size:0.75rem; font-weight:800; padding:4px 10px; border-radius:20px; display:inline-flex; align-items:center; gap:4px;">
@@ -17742,7 +17750,7 @@ ${exam.colorQuestion.explanation}
             </span>`;
         } else if (audioPhase === 'answer') {
             phaseBadgeHtml = `<span style="background:#dcfce7; color:#15803d; border:1px solid #86efac; font-size:0.75rem; font-weight:800; padding:4px 10px; border-radius:20px; display:inline-flex; align-items:center; gap:4px;">
-                📢 正解発表中！
+                📢 ${phaseAnswerLabel}
             </span>`;
         } else {
             phaseBadgeHtml = `<span style="background:#f1f5f9; color:#64748b; border:1px solid #cbd5e1; font-size:0.75rem; font-weight:800; padding:4px 10px; border-radius:20px;">
@@ -17759,7 +17767,7 @@ ${exam.colorQuestion.explanation}
                 <div style="background:${audioPhase === 'origin' ? '#eff6ff' : '#f8fafc'}; border:1.5px solid ${audioPhase === 'origin' ? '#3b82f6' : '#e2e8f0'}; border-radius:12px; padding:20px; text-align:center; transition:all 0.25s;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                         <span class="badge ${gradeBadge}">${current.grade}</span>
-                        <span style="font-size:0.75rem; font-weight:800; color:#2563eb;">【問題：PCCS記号を答えよ】</span>
+                        <span style="font-size:0.78rem; font-weight:800; color:#2563eb;">【色名】</span>
                     </div>
                     <div style="font-size:1.85rem; font-weight:900; color:#0f172a; margin:8px 0 4px 0;">
                         ${current.clean_name}
@@ -17780,7 +17788,7 @@ ${exam.colorQuestion.explanation}
                         <div style="display:flex; gap:4px;">
                             ${current.gradeList.map(g => `<span class="badge ${g === '3級' ? 'badge-grade-3' : 'badge-grade-2'}">${g}</span>`).join('')}
                         </div>
-                        <span style="font-size:0.75rem; font-weight:800; color:#2563eb;">【問題：このPCCSの色名をすべて答えよ】</span>
+                        <span style="font-size:0.78rem; font-weight:800; color:#2563eb;">【PCCS】</span>
                     </div>
                     <div style="display:inline-block; margin:8px 0 6px 0;">
                         <span style="display:inline-flex; align-items:center; justify-content:center; min-width:130px; height:54px; background:${pHex}; color:${pTxt}; font-size:1.85rem; font-weight:900; padding:4px 18px; border-radius:10px; border:1px solid rgba(0,0,0,0.15); box-shadow:0 3px 8px rgba(0,0,0,0.12);">
@@ -17788,7 +17796,7 @@ ${exam.colorQuestion.explanation}
                         </span>
                     </div>
                     <div style="font-size:0.82rem; font-weight:800; color:#475569; margin-top:4px;">
-                        収録色数: <strong style="color:#2563eb; font-size:0.95rem;">全 ${current.colorNames.length} 色</strong>
+                        色数: <strong style="color:#2563eb; font-size:0.95rem;">全 ${current.colorNames.length} 色</strong>
                     </div>
                 </div>
             `;
@@ -17801,7 +17809,7 @@ ${exam.colorQuestion.explanation}
                 <div style="margin-bottom:6px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
                         <div style="font-size:0.75rem; font-weight:800; color:#64748b;">
-                            【出題：${audioOriginFormat === 'official' ? '原文' : '試験仕様'}】
+                            【由来：${audioOriginFormat === 'official' ? '原文' : '試験仕様'}】
                         </div>
                         <div style="display:inline-flex; background:#f1f5f9; padding:2px; border-radius:6px; border:1px solid #e2e8f0; font-size:0.68rem;">
                             <button type="button" onclick="setAudioOriginFormat('exam')" style="border:none; padding:2px 7px; border-radius:4px; font-weight:700; cursor:pointer; background:${audioOriginFormat !== 'official' ? '#2563eb' : 'transparent'}; color:${audioOriginFormat !== 'official' ? '#fff' : '#64748b'};">試験仕様</button>
@@ -17819,12 +17827,12 @@ ${exam.colorQuestion.explanation}
         let answerCardHtml = '';
         if (isAnswerRevealed) {
             if (audioPattern === 'pccs_to_names') {
-                // パターン3の正解カード (全色一覧カードグリッド)
+                // パターン3のカード (全色一覧カードグリッド)
                 answerCardHtml = `
                     <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1.5px solid #e2e8f0; padding-bottom:6px;">
-                            <div style="font-size:0.8rem; font-weight:800; color:#059669;">
-                                【正解：PCCS ${current.pccs} の全 ${current.colorNames.length} 色】
+                            <div style="font-size:0.82rem; font-weight:800; color:#059669;">
+                                【PCCS ${current.pccs} の色名一覧 (全 ${current.colorNames.length} 色)】
                             </div>
                             <span style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</span>
                         </div>
@@ -17843,12 +17851,12 @@ ${exam.colorQuestion.explanation}
                     </div>
                 `;
             } else if (audioPattern === 'name_to_pccs') {
-                // パターン2の正解カード (PCCS記号特大・実色スウォッチ)
+                // パターン2のカード (PCCS記号特大・実色スウォッチ)
                 const tokens = getColorPccsTokens(current);
                 answerCardHtml = `
                     <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
                         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
-                            <div style="font-size:0.78rem; font-weight:800; color:#059669;">【正解発表：PCCS記号】</div>
+                            <div style="font-size:0.82rem; font-weight:800; color:#059669;">【PCCS】</div>
                             <div style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</div>
                         </div>
                         <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
@@ -17884,11 +17892,11 @@ ${exam.colorQuestion.explanation}
                     </div>
                 `;
             } else {
-                // パターン1の正解カード (従来)
+                // パターン1のカード (従来)
                 answerCardHtml = `
                     <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
                         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
-                            <div style="font-size:0.75rem; font-weight:800; color:#059669;">【正解発表】</div>
+                            <div style="font-size:0.75rem; font-weight:800; color:#059669;">【色名＆PCCS】</div>
                             <div style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</div>
                         </div>
                         <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
@@ -17898,6 +17906,48 @@ ${exam.colorQuestion.explanation}
                             </div>
                             <div style="display:flex; gap:6px;">
                                 ${getColorPccsTokens(current).map(tok => {
+                                    const pHex = getPccsHex(tok);
+                                    const pTxt = getContrastTextColor(pHex);
+                                    return `
+                                        <div style="text-align:center;">
+                                            <div style="width:68px; height:68px; border-radius:10px; background-color:${pHex}; color:${pTxt}; box-shadow:0 2px 4px rgba(0,0,0,0.15); border:1px solid rgba(0,0,0,0.1); display:flex; flex-direction:column; align-items:center; justify-content:center;">
+                                                <span style="font-size:0.6rem; opacity:0.85; font-weight:700;">PCCS色</span>
+                                                <span style="font-size:1.05rem; font-weight:900;">${tok}</span>
+                                            </div>
+                                            <div style="font-size:0.68rem; font-weight:800; color:#7c3aed; margin-top:3px;">PCCS見本</div>
+                                        </div>
+                                    `;
+                                }).join('')}
+                            </div>
+                            <div>
+                                <div style="font-size:1.5rem; font-weight:900; color:#0f172a; line-height:1.2;">
+                                    ${current.clean_name}
+                                </div>
+                                ${current.ruby ? `<div style="font-size:0.82rem; color:#64748b; font-weight:700; margin-top:2px;">（${current.ruby}）</div>` : ''}
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                                    <span class="badge badge-pccs" style="font-size:0.78rem;">PCCS: ${current.pccs} (${formatPccsForSpeech(current.pccs)})</span>
+                                    <span class="badge badge-category" style="font-size:0.74rem;">${current.category}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
+        } else {
+            let revealLabel = 'タップで表示する ▼';
+            if (audioPattern === 'name_to_pccs') revealLabel = 'タップでPCCSを表示 ▼';
+            else if (audioPattern === 'pccs_to_names') revealLabel = 'タップで色名一覧を表示 ▼';
+            else revealLabel = 'タップで色名＆PCCSを表示 ▼';
+
+            answerCardHtml = `
+                <div onclick="revealAudioAnswerNow()" style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:12px; padding:18px; text-align:center; cursor:pointer; transition:background 0.2s;" title="クリックすると今すぐ表示します">
+                    <div style="font-size:0.85rem; font-weight:800; color:#64748b;">
+                        ${audioPhase === 'pause' ? `⏳ シンキングタイム中...（${revealLabel}）` : revealLabel}
+                    </div>
+                    <div style="font-size:0.72rem; color:#94a3b8; margin-top:4px;">音声で自動進行するか、タップすると答えが開示されます</div>
+                </div>
+            `;
+        }
                                     const pHex = getPccsHex(tok);
                                     const pTxt = getContrastTextColor(pHex);
                                     return `
