@@ -11228,6 +11228,15 @@ var HARMONY_PRACTICE_DATABASE = [
     let audioCurrentUtterance = null; // 現在のSpeechSynthesisUtterance
     let audioMasteredColors = JSON.parse(localStorage.getItem('color_quiz_audio_mastered') || '[]'); // 覚えた色（除外リスト）
     let audioGradeFilter = 'all'; // 'all', '3級', '2級'
+    let audioPattern = (function() {
+        try {
+            const v = localStorage.getItem('color_quiz_audio_pattern');
+            return (v === 'name_to_pccs' || v === 'pccs_to_names') ? v : 'origin_to_name';
+        } catch(e) {
+            return 'origin_to_name';
+        }
+    })();
+    let audioPccsMastered = JSON.parse(localStorage.getItem('color_quiz_audio_pccs_mastered') || '[]');
     let audioOriginFormat = (function() {
         try {
             const v = localStorage.getItem('color_quiz_audio_origin_format');
@@ -11810,6 +11819,34 @@ var HARMONY_PRACTICE_DATABASE = [
     function getHue(pccs) {
         let match = pccs.match(/\d+/);
         return match ? parseInt(match[0]) : 99;
+    }
+
+    function getColorPccsForTone(color, toneKey) {
+        if (!color) return [];
+        if (toneKey === '無彩色' || toneKey === 'n') {
+            const toks = (color.pccsTokens || []).filter(t => t.startsWith('W') || t.startsWith('Gy') || t.startsWith('Bk') || t === 'W' || t === 'Bk');
+            return toks.length > 0 ? toks : [color.pccs];
+        }
+        const re = new RegExp('^' + toneKey + '(\\d|\\+|$)');
+        const toks = (color.pccsTokens || []).filter(t => re.test(t));
+        return toks.length > 0 ? toks : [color.pccs];
+    }
+
+    function getToneHueNum(color, toneKey) {
+        if (!color) return 99;
+        const tokens = getColorPccsForTone(color, toneKey);
+        if (tokens.length > 0) {
+            const m = tokens[0].match(/\d+(\.\d+)?/);
+            if (m) return parseFloat(m[0]);
+            if (tokens[0].startsWith('W')) return 0.5;
+            if (tokens[0].startsWith('Gy')) {
+                const gm = tokens[0].match(/\d+(\.\d+)?/);
+                return gm ? 100 - parseFloat(gm[0]) : 50;
+            }
+            if (tokens[0].startsWith('Bk')) return 999;
+        }
+        const m = (color.pccs || '').match(/\d+(\.\d+)?/);
+        return m ? parseFloat(m[0]) : 99;
     }
 
     function setGradeFilter(grade) {
@@ -12438,13 +12475,85 @@ var HARMONY_PRACTICE_DATABASE = [
         }
     }
 
+    function buildAudioPccsDeck(gradeFilter = 'all') {
+        let pool = allColorData;
+        if (gradeFilter !== 'all') {
+            pool = pool.filter(c => c.grade === gradeFilter);
+        }
+
+        const tokenMap = new Map();
+        pool.forEach(c => {
+            const toks = (c.pccsTokens && c.pccsTokens.length > 0) ? c.pccsTokens : c.pccs.split(/\s+/);
+            toks.forEach(t => {
+                const cleanTok = t.trim();
+                if (!cleanTok) return;
+                if (!tokenMap.has(cleanTok)) {
+                    tokenMap.set(cleanTok, []);
+                }
+                if (!tokenMap.get(cleanTok).some(x => x.clean_name === c.clean_name)) {
+                    tokenMap.get(cleanTok).push(c);
+                }
+            });
+        });
+
+        function getPccsHueNum(tok) {
+            const m = tok.match(/\d+(\.\d+)?/);
+            if (m) return parseFloat(m[0]);
+            if (tok.startsWith('W')) return 0.5;
+            if (tok.startsWith('Gy')) {
+                const gm = tok.match(/\d+(\.\d+)?/);
+                return gm ? 100 - parseFloat(gm[0]) : 50;
+            }
+            if (tok.startsWith('Bk')) return 999;
+            return 99;
+        }
+
+        const toneOrder = ['v', 'b', 'dp', 'dk', 'p', 'lt', 'sf', 'd', 'ltg', 'g', 'dkg', 'w', 'gy', 'bk', 'n'];
+        function getToneRank(tok) {
+            const low = tok.toLowerCase();
+            for (let i = 0; i < toneOrder.length; i++) {
+                if (low.startsWith(toneOrder[i])) return i;
+            }
+            return 99;
+        }
+
+        const list = [];
+        for (const [pccs, colors] of tokenMap.entries()) {
+            const colorNames = colors.map(c => c.clean_name);
+            const speechNames = colors.map(c => (c.ruby && c.ruby.trim()) ? c.ruby : c.clean_name).join('、');
+            list.push({
+                type: 'pccs_group',
+                pccs: pccs,
+                colors: colors,
+                colorNames: colorNames,
+                speechNames: speechNames,
+                gradeList: Array.from(new Set(colors.map(c => c.grade))),
+                toneRank: getToneRank(pccs),
+                hueNum: getPccsHueNum(pccs)
+            });
+        }
+
+        list.sort((a, b) => {
+            if (a.toneRank !== b.toneRank) return a.toneRank - b.toneRank;
+            return a.hueNum - b.hueNum;
+        });
+
+        return list;
+    }
+
     function initAudioDeck() {
         stopAudioPlay();
-        let pool = allColorData.filter(c => !audioMasteredColors.includes(c.name) && !audioMasteredColors.includes(c.clean_name));
-        if (audioGradeFilter !== 'all') {
-            pool = pool.filter(c => c.grade === audioGradeFilter);
+        if (audioPattern === 'pccs_to_names') {
+            let pccsList = buildAudioPccsDeck(audioGradeFilter);
+            pccsList = pccsList.filter(g => !audioPccsMastered.includes(g.pccs));
+            audioDeck = shuffleArray(pccsList);
+        } else {
+            let pool = allColorData.filter(c => !audioMasteredColors.includes(c.name) && !audioMasteredColors.includes(c.clean_name));
+            if (audioGradeFilter !== 'all') {
+                pool = pool.filter(c => c.grade === audioGradeFilter);
+            }
+            audioDeck = shuffleArray(pool);
         }
-        audioDeck = shuffleArray(pool);
         audioIndex = 0;
         audioPhase = 'idle';
     }
@@ -12456,53 +12565,133 @@ var HARMONY_PRACTICE_DATABASE = [
         stopAudioPlay();
         audioIsPlaying = true;
         const currentToken = audioSessionToken; // 今回の再生固有トークン
-        const color = audioDeck[audioIndex];
-        if (!color) return;
+        const item = audioDeck[audioIndex];
+        if (!item) return;
 
-        // Phase 1: 由来の読み上げ
-        audioPhase = 'origin';
-        render();
-
-        let originText = (audioOriginFormat === 'official')
-            ? (color.origin || '')
-            : (color.exam_origin || color.origin || '');
-
-        const questionSpeech = normalizeTextForSpeech(originText);
-
-        speakAudioText(questionSpeech, currentToken, () => {
-            if (!audioIsPlaying || audioSessionToken !== currentToken) return;
-
-            // Phase 2: シンキングタイム (ポーズ)
-            audioPhase = 'pause';
+        // パターン別読み上げ制御
+        if (audioPattern === 'name_to_pccs') {
+            // === パターン2: 色名 → PCCS ===
+            audioPhase = 'origin';
             render();
 
-            const pauseMs = (audioPauseSeconds > 0) ? (audioPauseSeconds * 1000) : 500;
-            audioTimer = setTimeout(() => {
+            const speechName = (item.ruby && item.ruby.trim()) ? item.ruby : item.clean_name;
+            const questionSpeech = `問題。${speechName}。`;
+
+            speakAudioText(questionSpeech, currentToken, () => {
                 if (!audioIsPlaying || audioSessionToken !== currentToken) return;
 
-                // Phase 3: 正解発表
-                audioPhase = 'answer';
+                audioPhase = 'pause';
                 render();
 
-                const speechName = (color.ruby && color.ruby.trim()) ? color.ruby : color.clean_name;
-                const pccsSpeech = formatPccsForSpeech(color.pccs);
-                const answerSpeech = `${speechName}。${pccsSpeech}。`;
-
-                speakAudioText(answerSpeech, currentToken, () => {
+                const pauseMs = (audioPauseSeconds > 0) ? (audioPauseSeconds * 1000) : 500;
+                audioTimer = setTimeout(() => {
                     if (!audioIsPlaying || audioSessionToken !== currentToken) return;
 
-                    if (audioAutoAdvance) {
-                        audioTimer = setTimeout(() => {
-                            if (!audioIsPlaying || audioSessionToken !== currentToken) return;
-                            nextAudioCard(true);
-                        }, 1800);
-                    } else {
-                        audioIsPlaying = false;
-                        render();
-                    }
-                });
-            }, pauseMs);
-        });
+                    audioPhase = 'answer';
+                    render();
+
+                    const pccsSpeech = formatPccsForSpeech(item.pccs);
+                    const answerSpeech = `正解は、${pccsSpeech}。`;
+
+                    speakAudioText(answerSpeech, currentToken, () => {
+                        if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+
+                        if (audioAutoAdvance) {
+                            audioTimer = setTimeout(() => {
+                                if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+                                nextAudioCard(true);
+                            }, 1800);
+                        } else {
+                            audioIsPlaying = false;
+                            render();
+                        }
+                    });
+                }, pauseMs);
+            });
+
+        } else if (audioPattern === 'pccs_to_names') {
+            // === パターン3: PCCS → そのPCCSの色名全部 ===
+            audioPhase = 'origin';
+            render();
+
+            const pccsSpeech = formatPccsForSpeech(item.pccs);
+            const questionSpeech = `問題。PCCS、${pccsSpeech}。`;
+
+            speakAudioText(questionSpeech, currentToken, () => {
+                if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+
+                audioPhase = 'pause';
+                render();
+
+                const pauseMs = (audioPauseSeconds > 0) ? (audioPauseSeconds * 1000) : 500;
+                audioTimer = setTimeout(() => {
+                    if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+
+                    audioPhase = 'answer';
+                    render();
+
+                    const answerSpeech = `正解は、${item.speechNames}。`;
+
+                    speakAudioText(answerSpeech, currentToken, () => {
+                        if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+
+                        if (audioAutoAdvance) {
+                            audioTimer = setTimeout(() => {
+                                if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+                                nextAudioCard(true);
+                            }, 1800);
+                        } else {
+                            audioIsPlaying = false;
+                            render();
+                        }
+                    });
+                }, pauseMs);
+            });
+
+        } else {
+            // === パターン1: 由来 → 色名＆PCCS (既存) ===
+            audioPhase = 'origin';
+            render();
+
+            let originText = (audioOriginFormat === 'official')
+                ? (item.origin || '')
+                : (item.exam_origin || item.origin || '');
+
+            const questionSpeech = normalizeTextForSpeech(originText);
+
+            speakAudioText(questionSpeech, currentToken, () => {
+                if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+
+                audioPhase = 'pause';
+                render();
+
+                const pauseMs = (audioPauseSeconds > 0) ? (audioPauseSeconds * 1000) : 500;
+                audioTimer = setTimeout(() => {
+                    if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+
+                    audioPhase = 'answer';
+                    render();
+
+                    const speechName = (item.ruby && item.ruby.trim()) ? item.ruby : item.clean_name;
+                    const pccsSpeech = formatPccsForSpeech(item.pccs);
+                    const answerSpeech = `${speechName}。${pccsSpeech}。`;
+
+                    speakAudioText(answerSpeech, currentToken, () => {
+                        if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+
+                        if (audioAutoAdvance) {
+                            audioTimer = setTimeout(() => {
+                                if (!audioIsPlaying || audioSessionToken !== currentToken) return;
+                                nextAudioCard(true);
+                            }, 1800);
+                        } else {
+                            audioIsPlaying = false;
+                            render();
+                        }
+                    });
+                }, pauseMs);
+            });
+        }
     }
 
     function toggleAudioPlay() {
@@ -12516,18 +12705,20 @@ var HARMONY_PRACTICE_DATABASE = [
 
     function nextAudioCard(autoPlay = false) {
         if (!audioDeck || audioDeck.length === 0) return;
-        const lastColor = audioDeck[audioIndex];
+        const lastItem = audioDeck[audioIndex];
         stopAudioPlay();
         if (audioIndex < audioDeck.length - 1) {
             audioIndex++;
         } else {
-            // 1周完了！全色再生し終わったので再シャッフル
+            // 1周完了！全項目再生し終わったので再シャッフル
             audioIndex = 0;
             let newDeck = shuffleArray(audioDeck);
-            // 1周目の最後と2周目の最初が同じ色なら入れ替えて連続同一色を絶対に防止！
-            if (newDeck.length > 1 && lastColor && newDeck[0].name === lastColor.name) {
-                const swapIdx = Math.floor(Math.random() * (newDeck.length - 1)) + 1;
-                [newDeck[0], newDeck[swapIdx]] = [newDeck[swapIdx], newDeck[0]];
+            if (newDeck.length > 1 && lastItem) {
+                const isSame = (newDeck[0].pccs === lastItem.pccs) || (newDeck[0].name && newDeck[0].name === lastItem.name);
+                if (isSame) {
+                    const swapIdx = Math.floor(Math.random() * (newDeck.length - 1)) + 1;
+                    [newDeck[0], newDeck[swapIdx]] = [newDeck[swapIdx], newDeck[0]];
+                }
             }
             audioDeck = newDeck;
         }
@@ -12559,15 +12750,24 @@ var HARMONY_PRACTICE_DATABASE = [
 
     function markCurrentAsMastered() {
         if (!audioDeck || audioDeck.length === 0) return;
-        const color = audioDeck[audioIndex];
-        if (!color) return;
+        const item = audioDeck[audioIndex];
+        if (!item) return;
 
         stopAudioPlay();
-        if (!audioMasteredColors.includes(color.name)) {
-            audioMasteredColors.push(color.name);
-            try {
-                localStorage.setItem('color_quiz_audio_mastered', JSON.stringify(audioMasteredColors));
-            } catch(e) {}
+        if (audioPattern === 'pccs_to_names') {
+            if (!audioPccsMastered.includes(item.pccs)) {
+                audioPccsMastered.push(item.pccs);
+                try {
+                    localStorage.setItem('color_quiz_audio_pccs_mastered', JSON.stringify(audioPccsMastered));
+                } catch(e) {}
+            }
+        } else {
+            if (!audioMasteredColors.includes(item.name)) {
+                audioMasteredColors.push(item.name);
+                try {
+                    localStorage.setItem('color_quiz_audio_mastered', JSON.stringify(audioMasteredColors));
+                } catch(e) {}
+            }
         }
 
         // デッキから削除
@@ -12578,27 +12778,39 @@ var HARMONY_PRACTICE_DATABASE = [
 
         audioPhase = 'idle';
         render();
-        // 自動で次へ
         if (audioDeck.length > 0) {
             playCurrentAudioCard();
         }
     }
 
-    function unmarkMasteredColor(colorName) {
-        audioMasteredColors = audioMasteredColors.filter(n => n !== colorName);
-        try {
-            localStorage.setItem('color_quiz_audio_mastered', JSON.stringify(audioMasteredColors));
-        } catch(e) {}
+    function resetAudioMasteredColors() {
+        const isPccsMode = (audioPattern === 'pccs_to_names');
+        const count = isPccsMode ? audioPccsMastered.length : audioMasteredColors.length;
+        if (count === 0) return;
+        const msg = isPccsMode
+            ? '覚えたPCCS記号の除外リストをリセットし、すべてのPCCS記号を再生リストに戻しますか？'
+            : '覚えた色の除外リストをリセットし、全色を再生リストに戻しますか？';
+        if (!confirm(msg)) return;
+
+        if (isPccsMode) {
+            audioPccsMastered = [];
+            try {
+                localStorage.setItem('color_quiz_audio_pccs_mastered', JSON.stringify(audioPccsMastered));
+            } catch(e) {}
+        } else {
+            audioMasteredColors = [];
+            try {
+                localStorage.setItem('color_quiz_audio_mastered', JSON.stringify(audioMasteredColors));
+            } catch(e) {}
+        }
         initAudioDeck();
         render();
     }
 
-    function resetAudioMasteredColors() {
-        if (audioMasteredColors.length === 0) return;
-        if (!confirm('覚えた色の除外リストをリセットし、全色を再生リストに戻しますか？')) return;
-        audioMasteredColors = [];
+    function setAudioPattern(pattern) {
+        audioPattern = pattern;
         try {
-            localStorage.setItem('color_quiz_audio_mastered', JSON.stringify(audioMasteredColors));
+            localStorage.setItem('color_quiz_audio_pattern', pattern);
         } catch(e) {}
         initAudioDeck();
         render();
@@ -14383,9 +14595,626 @@ var HARMONY_PRACTICE_DATABASE = [
     }
 
 // ==================================================================
-    // トーン別情景暗記マップ (イラスト連想・全127色・目隠しテスト機能)
+    // トーン別情景暗記マップ (図鑑PCCS完全準拠・色番号順・同PCCS色名記載・目隠しテスト機能)
     // ==================================================================
-    var SCENE_MEMORY_DATA = {"v": {"label": "v: ビビッド (鮮やかな)", "desc": "純色トーン。最も冴えた最高彩度の原色群。リビング・庭・異国の情景で連想。", "bgTheme": "linear-gradient(135deg, #fff1f2 0%, #fffbeb 100%)", "items": [{"pccs": "v2", "name": "カーマイン", "motif": "サボテンの寄生虫(エンジムシ)", "category": "鮮やかな赤", "munsell": "5R 4/14", "story": "コチニールカイガラムシから抽出される染料。鮮烈な真紅。"}, {"pccs": "v2", "name": "ポピーレッド", "motif": "ヒナゲシ・ヒガンバナの花", "category": "鮮やかな赤", "munsell": "4R 4.5/14", "story": "ヒナゲシ（コクリコ）の花のような明るく強い赤。"}, {"pccs": "v3", "name": "朱色 (しゅいろ)", "motif": "印鑑の朱肉・鳥居の朱", "category": "あざやかな黄みの赤", "munsell": "5R 5/14", "story": "天然の硫化水銀（辰砂）から作られる日本の代表的伝統赤顔料。"}, {"pccs": "v3", "name": "バーミリオン", "motif": "辰砂鉱石・人工硫化水銀", "category": "あざやかな黄みの赤", "munsell": "5R 5/14", "story": "朱色の英語名。古くから画家が愛用した高価な朱赤顔料。"}, {"pccs": "v3", "name": "スカーレット", "motif": "緋色のテーブルクロス", "category": "あざやかな黄みの赤", "munsell": "5R 4.5/14", "story": "ペルシャ語で高級毛織物を意味するsqalatに由来する緋赤。"}, {"pccs": "v4", "name": "チャイニーズレッド", "motif": "女性のチャイナドレス", "category": "あざやかな黄赤", "munsell": "7.5R 5/14", "story": "中国の漆器や宮殿の柱に使われた朱赤。辰砂顔料由来。"}, {"pccs": "v6", "name": "マリーゴールド", "motif": "花瓶のキンセンカ・マリーゴールド", "category": "あざやかな黄赤", "munsell": "2.5YR 6/13", "story": "聖母マリアの黄金の花に由来する、鮮やかなオレンジ色の花色。"}, {"pccs": "v7", "name": "山吹色 (やまぶきいろ)", "motif": "窓の外のヤマブキの花", "category": "あざやかな赤みの黄", "munsell": "10YR 7.5/13", "story": "春に咲くヤマブキの花の色。小判の黄金色にも例えられる。"}, {"pccs": "v7", "name": "ウコン色 (うこんいろ)", "motif": "生姜科のウコン根・カレー粉", "category": "あざやかな赤みの黄", "munsell": "2.5Y 7.5/13", "story": "ターメリックの根で染めた鮮やかな黄。防虫・殺菌布としても重宝。"}, {"pccs": "v8", "name": "レモンイエロー", "motif": "テーブルの皿のレモン", "category": "あざやかな緑みの黄", "munsell": "7Y 8/12", "story": "熟したレモンの果皮のような冴えたさわやかな黄色。"}, {"pccs": "v8", "name": "ジョンブリアン", "motif": "フランス王室の絵画(貴族)", "category": "あざやかな緑みの黄", "munsell": "6Y 8/12", "story": "フランス語で『輝く黄色』を意味するアンチモン酸鉛の人工顔料。"}, {"pccs": "v9", "name": "カナリヤ色", "motif": "鳥かごのカナリヤ", "category": "あざやかな緑みの黄", "munsell": "8Y 8.5/12", "story": "カナリア諸島原産の小鳥カナリアの羽毛のような鮮黄。"}, {"pccs": "v14", "name": "ピーコックグリーン", "motif": "庭に舞う美しいクジャクの羽", "category": "あざやかな青緑", "munsell": "2BG 4.5/9", "story": "オスのクジャクの胸から首にかけての青緑色の光沢羽毛。"}, {"pccs": "v16", "name": "シアン", "motif": "印刷の三原色インク(Cyan)", "category": "あざやかな緑みの青", "munsell": "2.5B 5.5/10", "story": "色料の三原色のひとつ。ギリシャ語で暗い青を意味するcyanos由来。"}, {"pccs": "v17", "name": "セルリアンブルー", "motif": "窓から望む抜けるような青空", "category": "あざやかな青", "munsell": "9B 4.5/9", "story": "ラテン語のカエルレウム(天空・青空)由来のコバルト錫酸塩顔料。"}, {"pccs": "v18", "name": "コバルトブルー", "motif": "棚に並ぶコバルトの小瓶", "category": "あざやかな青", "munsell": "3PB 3.5/11", "story": "酸化コバルトとアルミナから作られる、極めて耐光性の高い青。"}, {"pccs": "v19", "name": "ウルトラマリン", "motif": "海を越えてきたラピスラズリ鉱石", "category": "あざやかな青紫", "munsell": "7.5PB 2.5/11", "story": "『海を越えて渡来した』という意味の、瑠璃から作られた至高の青。"}, {"pccs": "v19", "name": "群青色 (ぐんじょういろ)", "motif": "壁に飾られた聖母マリアのマント", "category": "あざやかな青紫", "munsell": "7.5PB 3/10", "story": "藍銅鉱（アズライト）の青い結晶粉末から作られる日本の伝統岩絵具。"}, {"pccs": "v19", "name": "瑠璃色 (るりいろ)", "motif": "宝石箱のラピスラズリ宝飾", "category": "あざやかな青紫", "munsell": "6PB 3/11", "story": "仏教の七宝のひとつ『瑠璃（ラピスラズリ）』の深い至高の青紫色。"}, {"pccs": "v20", "name": "桔梗色 (ききょういろ)", "motif": "花瓶に生けられたキキョウの花", "category": "あざやかな青紫", "munsell": "9PB 3.5/13", "story": "秋の七草のひとつ、キキョウの花の凛とした鮮やかな青紫。"}, {"pccs": "v20", "name": "バイオレット", "motif": "森に咲くニオイスミレの花", "category": "あざやかな青紫", "munsell": "8.5PB 3/12", "story": "スミレの花の色。可視光線の最短波長領域（菫色）の代表色。"}, {"pccs": "v24", "name": "マゼンタ", "motif": "イタリア独立戦争マゼンタの戦い", "category": "あざやかな赤紫", "munsell": "4RP 4/14", "story": "1859年マゼンタの戦いの直後に発見されたアニリン染料フクシンの別名。"}, {"pccs": "v24", "name": "牡丹色 (ぼたんいろ)", "motif": "着物の豪華な牡丹の花柄", "category": "あざやかな赤紫", "munsell": "3RP 4.5/14", "story": "『百花の王』と称される大輪のボタンの花のような艶やかな赤紫。"}]}, "b": {"label": "b: ブライト (明るい・華やかな)", "desc": "明清色トーン。純色に白が混ざり、太陽光を浴びたように明るく華やかな色群。工芸・サロンの情景。", "bgTheme": "linear-gradient(135deg, #f0fdf4 0%, #eff6ff 100%)", "items": [{"pccs": "b2", "name": "韓紅花 (からくれない)", "motif": "紅花から抽出した純粋な紅", "category": "明るい赤", "munsell": "1.5R 5.5/13", "story": "大陸渡来のベニバナから採られた、禁色とされた鮮麗な赤。"}, {"pccs": "b2", "name": "珊瑚色 (さんごいろ)", "motif": "宝石箱の赤珊瑚の首飾り", "category": "明るい赤", "munsell": "2.5R 6/12", "story": "地中海や土佐湾で採取される宝石サンゴの明るいピンクみの赤。"}, {"pccs": "b4", "name": "黄丹 (おうに)", "motif": "テレビの皇太子・黄丹の袍(ほう)", "category": "明るい黄赤", "munsell": "8.5R 6/12", "story": "紅花とクチナシで染め上げた皇太子専用の禁色（朝日の昇る色）。"}, {"pccs": "b6", "name": "柑子色 (こうじいろ)", "motif": "盆の上のコウジミカン", "category": "明るい黄赤", "munsell": "5YR 7/12", "story": "コウジミカンの果皮の色。平安時代から親しまれた明るい橙。"}, {"pccs": "b6", "name": "ゴールデンイエロー", "motif": "テーブルの上の黄金の金塊", "category": "明るい黄赤", "munsell": "5YR 7/12", "story": "黄金のようにまばゆく輝くあたたかみのある黄色。"}, {"pccs": "b10", "name": "萌葱色 (もえぎいろ)", "motif": "春先に芽吹くネギの若芽", "category": "明るい黄緑", "munsell": "2.5GY 6.5/10", "story": "春に萌え出るネギの芽のような、若々しく強い黄緑色。"}, {"pccs": "b10", "name": "鶸色 (ひわいろ)", "motif": "窓辺の小鳥マヒワの羽", "category": "明るい黄緑", "munsell": "1GY 7.5/11", "story": "スズメ目マヒワのオスの羽毛に見られる明るい黄緑色。"}, {"pccs": "b12", "name": "若竹色 (わかたけいろ)", "motif": "庭にすくすく育つ若い真竹", "category": "明るい緑", "munsell": "4.5G 6/9", "story": "その年に生え出た若々しい竹の幹のようなみずみずしい緑色。"}, {"pccs": "b12", "name": "エメラルドグリーン", "motif": "王冠にはめ込まれたエメラルド鉱石", "category": "明るい緑", "munsell": "4G 6/10", "story": "5月の誕生石エメラルド（翠玉）の輝くような透明感ある緑色。"}, {"pccs": "b12", "name": "ミントグリーン", "motif": "冷たいペパーミントアイスクリーム", "category": "明るい緑", "munsell": "2.5G 7/9", "story": "ハッカ（ミント）の葉のような、清涼感あふれる明るい緑色。"}, {"pccs": "b12", "name": "コバルトグリーン", "motif": "リンマンの小瓶(酸化亜鉛・コバルト)", "category": "明るい緑", "munsell": "3G 6.5/9", "story": "スウェーデンの化学者リンマンが発見した無機緑色顔料。"}, {"pccs": "b16", "name": "ターコイズブルー", "motif": "トルコ石(トルコを経由した石)", "category": "明るい緑みの青", "munsell": "5B 6/9", "story": "ペルシャ産トルコ石がトルコ経由で欧州に届いたことから命名。"}, {"pccs": "b16", "name": "新橋色 (しんばしいろ)", "motif": "新橋の芸妓が流行らせたハイカラ着物", "category": "明るい緑みの青", "munsell": "2.5B 6.5/9", "story": "明治後期に新橋の芸者衆がこぞって愛用した舶来化学染料の青緑。"}, {"pccs": "b16", "name": "浅葱色 (あさぎいろ)", "motif": "ネギの葉の浅い青み(新選組羽織)", "category": "明るい緑みの青", "munsell": "2.5B 6/9", "story": "タデアイで浅く染めた緑みの青。新選組の隊服羽織色としても有名。"}, {"pccs": "b16", "name": "モーニングスターブルー", "motif": "夜明けの東の空に輝く金星(明けの明星)", "category": "明るい緑みの青", "munsell": "5B 6/9", "story": "夜明け前の天空に輝く金星（モーニングスター）を思わせる神秘的な青。"}, {"pccs": "b20", "name": "すみれ色", "motif": "道端に慎ましく咲くスミレ", "category": "明るい青紫", "munsell": "7.5PB 5/11", "story": "春に野山に咲くスミレの花の色。可憐で気品ある日本の伝統色。"}, {"pccs": "b22", "name": "パープル", "motif": "貝紫染料で染めた古代ローマ皇帝の衣", "category": "明るい紫", "munsell": "7.5P 5/12", "story": "古代地中海の巻貝（シリアツブリボラ）の内臓から採取した高貴な紫。"}, {"pccs": "b22", "name": "モーブ", "motif": "化学者パーキンの合成染料フラスコ", "category": "明るい紫", "munsell": "5P 5.5/12", "story": "1856年ウィリアム・パーキンが世界で初めて偶然合成した人工染料第一号。"}, {"pccs": "b22", "name": "菖蒲色 (あやめいろ)", "motif": "水辺に咲き誇るアヤメの花", "category": "明るい紫", "munsell": "6P 5/12", "story": "初夏に花咲くアヤメ（ショウブ）の花弁のような華やかな紫。"}]}, "dp": {"label": "dp: ディープ (濃い・深い)", "desc": "暗清色トーン。純色に黒が混ざり、重厚で落ち着いた気品のある色群。秋の書斎・ワインバーの情景。", "bgTheme": "linear-gradient(135deg, #fdf2f8 0%, #f1f5f9 100%)", "items": [{"pccs": "dp2", "name": "茜色 (あかねいろ)", "motif": "アカネの根染料・夕焼けの空", "category": "こい黄みの赤", "munsell": "3R 3.5/11", "story": "『あかねさす』と万葉集にも詠まれた、アカネ根で染める古い赤。"}, {"pccs": "dp6", "name": "ローシェンナ", "motif": "イタリア・シエナ地方の天然土", "category": "こい黄赤", "munsell": "8.5YR 4.5/9", "story": "トスカーナ州シエナの天然黄土顔料（生のシェンナ土）。"}, {"pccs": "dp12", "name": "常盤色 (ときわいろ)", "motif": "冬も枯れず青々とした松の古木", "category": "こい緑", "munsell": "3G 3.5/7", "story": "松や杉のように年中変わらず緑を保つ常緑樹の葉の色。不老長寿の象徴。"}, {"pccs": "dp12", "name": "マラカイトグリーン", "motif": "孔雀の羽模様を持つ孔雀石", "category": "こい緑", "munsell": "4G 4/9", "story": "塩基性炭酸銅の鉱石（孔雀石）から作られる深みのある伝統緑色顔料。"}, {"pccs": "dp16", "name": "マリンブルー", "motif": "海軍水兵のセーラー服", "category": "こい緑みの青", "munsell": "5B 3/7", "story": "外洋の深海のような濃い青色。水兵（マリン）の制服色。"}, {"pccs": "dp24", "name": "ワインレッド", "motif": "グラスに注がれた芳醇な赤ワイン", "category": "こい赤紫", "munsell": "10RP 3/9", "story": "熟成した赤ワインのような、深く格調高いコクのある赤紫。"}]}, "dk": {"label": "dk: ダーク (暗い・重厚な)", "desc": "暗清色トーン。黒の混色が強く、堅牢で歴史の重みを感じさせる色群。夜のレンガ街・伝統工房の情景。", "bgTheme": "linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%)", "items": [{"pccs": "dk2", "name": "マルーン", "motif": "ヨーロッパグリ(マロン)の渋皮", "category": "暗い赤", "munsell": "2.5R 2.5/6", "story": "フランス語マロン(ヨーロッパグリ)の種皮のような黒みを帯びた赤。"}, {"pccs": "dk4", "name": "煉瓦色 (れんがいろ)", "motif": "赤土を焼き固めた赤レンガ塀", "category": "暗い黄みの赤", "munsell": "9R 3.5/6", "story": "粘土を高温焼成した赤煉瓦の色。明治の洋風建築ブームで定着。"}, {"pccs": "dk4", "name": "弁柄色 (べんがらいろ)", "motif": "インド・ベンガル州渡来の酸化鉄", "category": "暗い黄みの赤", "munsell": "8R 3.5/6", "story": "インドのベンガル地方から渡来した酸化鉄赤色顔料。防虫・防腐塗料。"}, {"pccs": "dk4", "name": "海老茶 (えびちゃ)", "motif": "伊勢海老の固い甲殻・ブドウ葛", "category": "暗い黄みの赤", "munsell": "7.5R 3/5", "story": "伊勢海老の殻のような深い赤茶色。明治時代には女学生の袴色として流行。"}, {"pccs": "dk4", "name": "鳶色 (とびいろ)", "motif": "上空を旋回するトビの翼の羽", "category": "暗い黄みの赤", "munsell": "7.5R 3.5/5", "story": "タカ科の鳥トビ（鳶）の羽毛の色。江戸時代に大流行した四十八茶のひとつ。"}, {"pccs": "dk8", "name": "オリーブ", "motif": "オリーブの熟した実・オイル", "category": "暗い緑みの黄", "munsell": "7.5Y 3.5/3", "story": "地中海特産のオリーブの成熟した果実のような黒ずんだ黄緑。"}, {"pccs": "dk8", "name": "カーキー (カーキ)", "motif": "土埃にまみれた軍服", "category": "暗い緑みの黄", "munsell": "6Y 4/3.5", "story": "ヒンディー語で『土埃（khak）』を意味する英領インド軍の迷彩服色。"}, {"pccs": "dk8", "name": "ローアンバー", "motif": "イタリア・ウンブリア地方の泥土", "category": "暗い黄", "munsell": "2.5Y 3/3", "story": "ウンブリア州産の天然酸化鉄・マンガン泥土顔料（生のアンバー土）。"}, {"pccs": "dk14", "name": "鉄色 (てついろ)", "motif": "鉄瓶・鉄器の酸化被膜", "category": "暗い青緑", "munsell": "2.5BG 2.5/2.5", "story": "鉄を熱して黒サビ被膜を作った鉄瓶のような、深く沈んだ暗い青緑。"}, {"pccs": "dk18", "name": "藍色 (あいいろ)", "motif": "タデアイを発酵させた藍染めの甕", "category": "暗い青", "munsell": "2PB 3/4.5", "story": "タデアイを発酵させた『すくも』で染める日本の伝統的深い青色。"}, {"pccs": "dk18", "name": "インディゴ", "motif": "藍植物インディゴ・ジーンズ", "category": "暗い青", "munsell": "3PB 2.5/4", "story": "インド原産のナンバンアイ（木藍）から採れる藍色素。デニム染料。"}, {"pccs": "dk18", "name": "ネイビーブルー", "motif": "英国海軍(Royal Navy)士官の制服", "category": "暗い青", "munsell": "4PB 2/4", "story": "1748年に英国海軍の公式制服色に定められた格式ある濃紺色。"}, {"pccs": "dk22", "name": "茄子紺 (なすこん)", "motif": "ツヤツヤと輝く新鮮なナスの皮", "category": "暗い紫", "munsell": "5P 2.5/4", "story": "熟したナスの実の表皮のような、黒みを帯びた艶のある深い紫。"}]}, "p": {"label": "p: ペール (薄い・淡い)", "desc": "明清色トーン。白の混色が極めて多く、ふんわりと優しく無垢な色群。春のティールーム・ゆりかごの情景。", "bgTheme": "linear-gradient(135deg, #fefce8 0%, #fdf2f8 100%)", "items": [{"pccs": "p2+", "name": "桜色 (さくらいろ)", "motif": "春風に舞うソメイヨシノの花びら", "category": "うすい赤", "munsell": "10RP 8.5/2.5", "story": "満開の桜の花びらのような、ほんのりと赤みを帯びた白色に近い淡紅。"}, {"pccs": "p4+", "name": "ピーチ", "motif": "みずみずしい白桃の果皮", "category": "うすい黄赤", "munsell": "2.5YR 8.5/3.5", "story": "熟したモモ（白桃）の果肉や果皮のような、優しいピンクみの淡い黄赤。"}, {"pccs": "p6+", "name": "生成り色 (きなりいろ)", "motif": "さらし加工前の素朴な麻や綿布", "category": "赤みの黄", "munsell": "10YR 8.5/1.5", "story": "漂白や染色をしていない天然の麻や綿糸そのままの素朴なアイボリー色。"}, {"pccs": "p6+", "name": "エクルベージュ", "motif": "未漂白の絹織物(フランス語écru)", "category": "赤みの黄", "munsell": "10YR 8.5/1.5", "story": "フランス語で『自然のままの』を意味するécru。未加工の絹や麻の淡褐色。"}, {"pccs": "p8+", "name": "クリームイエロー", "motif": "ボウルに泡立てたカスタードクリーム", "category": "うすい緑みの黄", "munsell": "4Y 8.5/3", "story": "生クリームやカスタードクリームのような、まろやかで淡い黄色。"}, {"pccs": "p16+", "name": "空色 (そらいろ)", "motif": "抜けるように澄み切った昼の青空", "category": "うすい緑みの青", "munsell": "9B 7.5/4.5", "story": "雲ひとつない快晴の昼間の空の色。清々しく明るい淡い青。"}, {"pccs": "p18+", "name": "ベビーブルー", "motif": "生まれたての男児のベビー服・産着", "category": "うすい青", "munsell": "4PB 8/3", "story": "西洋で男の赤ちゃんの産着やお祝いに使われる、清浄で淡いパステル青。"}]}, "lt": {"label": "lt: ライト (浅い・爽やかな)", "desc": "明清色トーン。白混色で明るく、みずみずしい透明感のある色群。初夏の果樹園・貴族の庭園の情景。", "bgTheme": "linear-gradient(135deg, #fef2f2 0%, #f0fdf4 100%)", "items": [{"pccs": "lt2+", "name": "紅梅色 (こうばいいろ)", "motif": "清少納言『枕草子』の早春の紅梅", "category": "あさい赤", "munsell": "1.5R 7/8", "story": "早春に咲くウメの赤い花の色。『枕草子』でも薄紅梅の美しさが称えられる。"}, {"pccs": "lt4+", "name": "サーモンピンク", "motif": "お皿に並ぶ新鮮な鮭(サーモン)の切り身", "category": "あさい黄赤", "munsell": "4YR 7.5/7", "story": "サケ（サーモン）の身のような、アスタキサンチン由来のサーモン色。"}, {"pccs": "lt8+", "name": "刈安色 (かりやすいろ)", "motif": "秋の野山に自生するススキ科カリヤス", "category": "あさい緑みの黄", "munsell": "6Y 8/6.5", "story": "山野に生えるイネ科草刈安（カリヤス）の茎葉で染める古来の爽やかな黄。"}, {"pccs": "lt8+", "name": "ネープルスイエロー", "motif": "イタリア・ナポリの火山性黄色土", "category": "あさい緑みの黄", "munsell": "4Y 8/7", "story": "ナポリ（Naples）近郊のヴェスヴィオ火山周辺の土から作られた黄色顔料。"}, {"pccs": "lt10+", "name": "黄肌色 (きはだいろ)", "motif": "キハダの内皮(フラボンの蛍光黄)", "category": "あさい黄緑", "munsell": "8Y 8/8", "story": "ミカン科キハダの内皮を煎じて染める鮮明な黄緑。防虫薬用としても有名。"}, {"pccs": "lt12+", "name": "アップルグリーン", "motif": "木からもいだばかりの青リンゴ", "category": "あさい緑", "munsell": "2.5G 7.5/8", "story": "グラニースミスなどの青リンゴの果皮のような爽快でフレッシュな黄緑。"}, {"pccs": "lt20+", "name": "藤色 (ふじいろ)", "motif": "藤棚から垂れ下がる満開のフジの花房", "category": "あさい青紫", "munsell": "10PB 6.5/6.5", "story": "平安貴族に愛されたフジの花房の色。藤原氏の栄華を象徴する雅な紫。"}, {"pccs": "lt22+", "name": "ライラック", "motif": "花瓶のライラック(リラ)の花", "category": "あさい紫", "munsell": "6P 7/6", "story": "ヨーロッパで春を告げるライラック（リラ）の芳香ある淡い紫色の花。"}, {"pccs": "lt24+", "name": "鴇色 (ときいろ)", "motif": "大空を飛翔するトキの美しい風切羽", "category": "あさい赤紫", "munsell": "6RP 7.5/8", "story": "天然記念物トキ（朱鷺）の風切羽の裏に見られる、息をのむような淡いピンク。"}]}, "sf": {"label": "sf: ソフト (柔らかな・穏やかな)", "desc": "中間色（濁色）トーン。白と灰みが混ざり、穏やかで上品な色群。南仏プロヴァンスのテラスの情景。", "bgTheme": "linear-gradient(135deg, #faf5ff 0%, #fffbeb 100%)", "items": [{"pccs": "sf2", "name": "オールドローズ", "motif": "アンティークな原種のバラの花弁", "category": "やわらかい赤", "munsell": "1R 6/6.5", "story": "品種改良される以前の野生種や古い古典的なバラのくすんだ上品なピンク。"}, {"pccs": "sf8", "name": "芥子色 (からしいろ)", "motif": "すり鉢で練り上げた和ガラシ粉末", "category": "やわらかい緑みの黄", "munsell": "5Y 6/6", "story": "カラシナの種子を粉末にして練った和芥子のような、渋く深みのある黄色。"}, {"pccs": "sf8", "name": "ブロンド", "motif": "金髪女性のなびく豊かな髪", "category": "やわらかい緑みの黄", "munsell": "4Y 6.5/6", "story": "北欧・ゲルマン系の金髪（ブロンドヘア）のような柔らかな黄褐色。"}, {"pccs": "sf12", "name": "青磁色 (せいじいろ)", "motif": "中国宋代の青磁花瓶・秘色(ひそく)", "category": "やわらかい青緑", "munsell": "7.5BG 6/4", "story": "中国宋代の青磁陶器の釉薬のような、鉄分による青みがかった神秘の淡緑。"}, {"pccs": "sf16", "name": "ナイルブルー", "motif": "ナイル川の水面・ピラミッドの蜃気楼", "category": "やわらかい緑みの青", "munsell": "2.5B 6/4", "story": "アフリカの大河ナイル川の水の色に由来する、穏やかなくすみのある青。"}, {"pccs": "sf22", "name": "ラベンダー", "motif": "見渡す限りの紫のラベンダー畑", "category": "やわらかい青紫", "munsell": "5P 6/3", "story": "地中海原産のシソ科ハーブ・ラベンダーの花の心安らぐ淡い青紫。"}]}, "d": {"label": "d: ダル (鈍い・深みの中間色)", "desc": "中間色（濁色）トーン。灰色が適度に混ざり、日本や地中海の伝統素材に最も多い味わい深い色群。アトリエの情景。", "bgTheme": "linear-gradient(135deg, #fefce8 0%, #f1f5f9 100%)", "items": [{"pccs": "d2", "name": "蘇芳 (すおう)", "motif": "インド渡来のスオウの心材染料", "category": "くすんだ赤", "munsell": "4R 4/7", "story": "マメ科スオウの芯材煎汁で染めた古代渡来の伝統赤紫。大問3でも頻出。"}, {"pccs": "d2", "name": "テラコッタ", "motif": "素焼きの植木鉢・イタリア赤粘土", "category": "くすんだ黄みの赤", "munsell": "8R 4.5/8", "story": "イタリア語で『焼いた土（terra cotta）』。素焼き粘土陶器のあたたかい土赤。"}, {"pccs": "d4", "name": "代赭 (たいしゃ)", "motif": "中国代州産の赤土顔料", "category": "くすんだ黄赤", "munsell": "10R 4.5/7", "story": "中国山西省代州産の良質な赤土に由来する酸化鉄赤褐色顔料。"}, {"pccs": "d4", "name": "バーントシェンナ", "motif": "シエナの生土を高温焼成した赤褐色顔料", "category": "くすんだ黄赤", "munsell": "10R 4.5/7.5", "story": "ローシェンナ（生土）を火で焼成（burnt）して赤みを強めた絵具。"}, {"pccs": "d6", "name": "黄土色 (おうどいろ)", "motif": "大地を覆う堆積土の天然黄土顔料", "category": "くすんだ赤みの黄", "munsell": "10YR 5.5/6", "story": "天然の含水酸化鉄鉱を含む粘土から採取される、人類最古の天然土顔料。"}, {"pccs": "d6", "name": "タン", "motif": "植物タンニンで丁寧になめした本革バッグ", "category": "くすんだ赤みの黄", "munsell": "10YR 5/6", "story": "オークなどの樹皮（tannin）でなめした牛革のような深みのある黄茶。"}, {"pccs": "d6", "name": "琥珀色 (こはくいろ)", "motif": "樹液が数千万年化石化したアンバー宝石", "category": "くすんだ赤みの黄", "munsell": "8YR 5.5/6.5", "story": "針葉樹の樹液が化石化した琥珀（アンバー）のような透明感ある黄金茶。"}, {"pccs": "d10", "name": "鶯色 (うぐいすいろ)", "motif": "春を告げるウグイスのオリーブ色羽毛", "category": "くすんだ黄緑", "munsell": "1GY 4.5/3.5", "story": "春告鳥ウグイスの背の羽のような渋い黄緑色（メジロと混同されやすい）。"}, {"pccs": "d10", "name": "リーフグリーン", "motif": "初夏の木々に茂るみずみずしい成葉", "category": "くすんだ黄緑", "munsell": "5GY 5/5", "story": "植物の葉（リーフ）のような、落ち着きと生命力のある自然な黄緑。"}, {"pccs": "d12", "name": "緑青色 (ろくしょういろ)", "motif": "ニューヨーク自由の女神の銅サビ", "category": "くすんだ青緑", "munsell": "4G 5/4", "story": "銅が酸化して生じる青緑色のサビ（塩基性炭酸銅）。神社仏閣屋根や自由の女神。"}, {"pccs": "d12", "name": "ビリジアン", "motif": "ギネの特許取得フラスコ(含水酸化クロム)", "category": "くすんだ青緑", "munsell": "7G 4/6", "story": "1859年フランスのギネが製法特許を取得した、透明で堅牢な含水酸化クロム絵具。"}, {"pccs": "d18", "name": "縹色 (はなだいろ)", "motif": "ツユクサの青い花弁による古来の染料", "category": "くすんだ青", "munsell": "4PB 4.5/5", "story": "ツユクサやアイ（藍）で染めた古代日本の代表的青色。階位の衣服色。"}, {"pccs": "d20", "name": "江戸紫 (えどむらさき)", "motif": "歌舞伎『助六』の紫鉢巻・江戸の今様紫", "category": "くすんだ青みの紫", "munsell": "10PB 3.5/6", "story": "武蔵野のムラサキ草で染めた青みの紫。粋を重んじる江戸っ子に熱狂された。"}, {"pccs": "d22", "name": "古代紫 (こだいむらさき)", "motif": "平安貴族の十二単の雅な京紫", "category": "くすんだ紫", "munsell": "7.5P 3.5/6", "story": "江戸紫に対して、古くから京や奈良の宮廷貴族に愛された赤みの強い高貴な紫。"}]}, "g": {"label": "g: グレイッシュ (灰みの・侘び寂び)", "desc": "中間色（濁色）トーン。灰色の混色が多く、茶室・石畳・日本の『侘び寂び』を象徴する色群。", "bgTheme": "linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 100%)", "items": [{"pccs": "g4", "name": "桧皮色 (ひわだいろ)", "motif": "神社の屋根を葺くヒノキの樹皮", "category": "灰みの黄赤", "munsell": "9R 4/3", "story": "ヒノキの樹皮のような黒味を帯びた赤茶色。桧皮葺（ひわだぶき）屋根の色。"}, {"pccs": "g6", "name": "朽葉色 (くちばいろ)", "motif": "地面に降り積もった秋の枯れ落ち葉", "category": "灰みの赤みの黄", "munsell": "10YR 4/2.5", "story": "晩秋に散り敷いた落ち葉のような、風情ある枯れた黄褐色。襲の色目。"}, {"pccs": "g10", "name": "オリーブグリーン", "motif": "オリーブの葉の灰緑色の裏面", "category": "灰みの黄緑", "munsell": "2.5GY 3.5/2", "story": "オリーブの葉や果実のような、灰色味の強い沈んだオリーブ系の緑。"}, {"pccs": "g10", "name": "海松色 (みるいろ)", "motif": "浅海に茂る海藻ミル(増えるワカメ)", "category": "灰みの黄緑", "munsell": "9.5Y 3.5/2", "story": "浅海の岩に着生する緑藻『ミル（海松）』のような、黒ずんだ暗緑色。"}, {"pccs": "g12", "name": "利休鼠 (りきゅうねずみ)", "motif": "千利休の侘び茶室・緑み鼠色の羽織", "category": "灰みの緑", "munsell": "1.5G 4.5/1.5", "story": "茶人・千利休好みの緑みを含んだ渋い灰色。江戸後期に大流行した四十八茶百鼠。"}, {"pccs": "g18", "name": "スレートグレイ", "motif": "ヨーロッパの洋館屋根に敷かれた天然粘板岩", "category": "灰みの青", "munsell": "2.5PB 4/1", "story": "薄く割れる天然粘板岩（スレート）の青みを帯びた重厚な暗灰色。"}, {"pccs": "g18", "name": "瓦色 (かわらいろ)", "motif": "日本の日本家屋に葺かれたいぶし瓦", "category": "灰みの青", "munsell": "5PB 4/1", "story": "いぶし焼きにした粘土瓦のような、炭素被膜による青黒い灰色。"}]}, "dkg": {"label": "dkg: ダークグレイッシュ (暗い灰みの・極暗色)", "desc": "暗色トーン。黒に最も近く、夜の静寂や燻された素材を想起させる極低明度色群。", "bgTheme": "linear-gradient(135deg, #1e293b 0%, #0f172a 100%)", "textColor": "#ffffff", "items": [{"pccs": "dkg2", "name": "ボルドー", "motif": "フランス・ボルドー地方の重厚な赤ワイン", "category": "ごく暗い赤", "munsell": "2.5R 2/3", "story": "ボルドー産赤ワインのような、黒みを帯びた極めて深いワイン色。"}, {"pccs": "dkg4", "name": "チョコレート", "motif": "カカオを高配合したダークチョコレート", "category": "ごく暗い黄みの赤", "munsell": "10R 2/2.5", "story": "カカオマスから作られるビターチョコレートのような黒褐色の甘い色。"}, {"pccs": "dkg6", "name": "煤竹色 (すすたけいろ)", "motif": "囲炉裏の上で百年煙に燻された天井の竹", "category": "ごく暗い赤みの黄", "munsell": "9YR 2.5/2", "story": "茅葺き民家の囲炉裏の煙で長い年月燻された竹のような、黒褐色の貴重竹材。"}, {"pccs": "dkg6", "name": "セピア", "motif": "コウイカの墨袋から採った水彩絵具墨汁", "category": "ごく暗い赤みの黄", "munsell": "9YR 2.5/2", "story": "ギリシャ語でイカを意味するsepia。コウイカのイカスミから作られた茶褐色絵具。"}, {"pccs": "dkg6", "name": "バーントアンバー", "motif": "ウンブリアのアンバー土を高温で黒焼き", "category": "ごく暗い赤みの黄", "munsell": "9YR 2/2", "story": "ローアンバーを強火で焼成（burnt）して一段と黒みを強めた極暗茶褐色。"}, {"pccs": "dkg12", "name": "ボトルグリーン", "motif": "ワインやシャンパンの濃緑色のガラス瓶", "category": "ごく暗い緑", "munsell": "5G 2.5/2.5", "story": "中身を光から保護するために作られた、遮光用ガラスワインボトルの深緑色。"}, {"pccs": "dkg18", "name": "ミッドナイトブルー", "motif": "深夜零時の月明かりに浮かぶ漆黒の夜空", "category": "ごく暗い青", "munsell": "5PB 1.5/2", "story": "深夜の空の色。夜会のフォーマルタキシードでは黒よりも黒く見えるとされる。"}]}, "n": {"label": "無彩色 (白・灰・黒)", "desc": "彩度ゼロ（明度差のみ）。書道・デッサン・洋食器・着物のモノトーン情景。", "bgTheme": "linear-gradient(135deg, #f8fafc 0%, #cbd5e1 100%)", "items": [{"pccs": "W", "name": "白 (ホワイト)", "motif": "純白の陶磁器・光", "category": "白", "munsell": "N 9.5", "story": "すべての可視光線をほぼ完全に反射する至高の清浄色。"}, {"pccs": "Gy-6.5", "name": "銀鼠 (ぎんねず)", "motif": "江戸の四十八茶百鼠・粋な武士の着物", "category": "明るい灰色", "munsell": "N 6.5", "story": "銀のような上品な光沢を帯びた明るい灰色。江戸町人に粋として大流行。"}, {"pccs": "Gy-5.5", "name": "シルバーグレイ", "motif": "銀細工のスプーン・フォーク洋食器", "category": "中明度の灰色", "munsell": "N 5.5", "story": "磨かれた銀器（シルバー）の落ち着いた気品あるグレー。"}, {"pccs": "Gy-3.5", "name": "チャコールグレイ", "motif": "デッサン用の木炭・備長炭の木炭", "category": "暗い灰色", "munsell": "N 3.5", "story": "木炭（charcoal）のような、黒に極めて近いマットで深い暗灰色。"}, {"pccs": "Bk", "name": "ランプブラック", "motif": "油煙を集めて練り上げた書道の固形墨", "category": "黒", "munsell": "N 1.5", "story": "油を燃やした煤（油煙・ランプスス）を集めて膠で固めた伝統的な純黒顔料。"}]}};
+    const COLOR_SCENE_MOTIFS = {
+    "韓紅色": {
+        "motif": "紅花から抽出した純粋な紅",
+        "story": "大陸渡来のベニバナから採られた、禁色とされた鮮麗な赤。"
+    },
+    "蘇芳": {
+        "motif": "インド渡来のスオウの心材染料",
+        "story": "マメ科スオウの芯材煎汁で染めた古代渡来の伝統赤紫。大問3でも頻出。"
+    },
+    "鳶色": {
+        "motif": "上空を旋回するトビの翼の羽",
+        "story": "タカ科の鳥トビ（鳶）の羽毛の色。江戸時代に大流行した四十八茶のひとつ。"
+    },
+    "弁柄色": {
+        "motif": "インド・ベンガル州渡来の酸化鉄",
+        "story": "インドのベンガル地方から渡来した酸化鉄赤色顔料。防虫・防腐塗料。"
+    },
+    "海老茶": {
+        "motif": "伊勢海老の固い甲殻・ブドウ葛",
+        "story": "伊勢海老の殻のような深い赤茶色。明治時代には女学生の袴色として流行。"
+    },
+    "オールドローズ": {
+        "motif": "アンティークな原種のバラの花弁",
+        "story": "品種改良される以前の野生種や古い古典的なバラのくすんだ上品なピンク。"
+    },
+    "ポピーレッド": {
+        "motif": "ヒナゲシ・ヒガンバナの花",
+        "story": "ヒナゲシ（コクリコ）の花のような明るく強い赤。"
+    },
+    "マルーン": {
+        "motif": "ヨーロッパグリ(マロン)の渋皮",
+        "story": "フランス語マロン(ヨーロッパグリ)の種皮のような黒みを帯びた赤。"
+    },
+    "テラコッタ": {
+        "motif": "素焼きの植木鉢・イタリア赤粘土",
+        "story": "イタリア語で『焼いた土（terra cotta）』。素焼き粘土陶器のあたたかい土赤。"
+    },
+    "黄丹": {
+        "motif": "テレビの皇太子・黄丹の袍(ほう)",
+        "story": "紅花とクチナシで染め上げた皇太子専用の禁色（朝日の昇る色）。"
+    },
+    "桧皮色": {
+        "motif": "神社の屋根を葺くヒノキの樹皮",
+        "story": "ヒノキの樹皮のような黒味を帯びた赤茶色。桧皮葺（ひわだぶき）屋根の色。"
+    },
+    "代赭": {
+        "motif": "中国代州産の赤土顔料",
+        "story": "中国山西省代州産の良質な赤土に由来する酸化鉄赤褐色顔料。"
+    },
+    "柑子色": {
+        "motif": "盆の上のコウジミカン",
+        "story": "コウジミカンの果皮の色。平安時代から親しまれた明るい橙。"
+    },
+    "バーントシェンナ": {
+        "motif": "シエナの生土を高温焼成した赤褐色顔料",
+        "story": "ローシェンナ（生土）を火で焼成（burnt）して赤みを強めた絵具。"
+    },
+    "ローシェンナ": {
+        "motif": "イタリア・シエナ地方の天然土",
+        "story": "トスカーナ州シエナの天然黄土顔料（生のシェンナ土）。"
+    },
+    "タン": {
+        "motif": "植物タンニンで丁寧になめした本革バッグ",
+        "story": "オークなどの樹皮（tannin）でなめした牛革のような深みのある黄茶。"
+    },
+    "琥珀色": {
+        "motif": "樹液が数千万年化石化したアンバー宝石",
+        "story": "針葉樹の樹液が化石化した琥珀（アンバー）のような透明感ある黄金茶。"
+    },
+    "朽葉色": {
+        "motif": "地面に降り積もった秋の枯れ落ち葉",
+        "story": "晩秋に散り敷いた落ち葉のような、風情ある枯れた黄褐色。襲の色目。"
+    },
+    "鬱金色": {
+        "motif": "生姜科のウコン根・カレー粉",
+        "story": "ターメリックの根で染めた鮮やかな黄。防虫・殺菌布としても重宝。"
+    },
+    "刈安色": {
+        "motif": "秋の野山に自生するススキ科カリヤス",
+        "story": "山野に生えるイネ科草刈安（カリヤス）の茎葉で染める古来の爽やかな黄。"
+    },
+    "エクルベイジュ": {
+        "motif": "未漂白の絹織物(フランス語écru)",
+        "story": "フランス語で『自然のままの』を意味するécru。未加工の絹や麻の淡褐色。"
+    },
+    "ゴールデンイエロー": {
+        "motif": "テーブルの上の黄金の金塊",
+        "story": "黄金のようにまばゆく輝くあたたかみのある黄色。"
+    },
+    "アンバー": {
+        "motif": "イタリア・ウンブリア地方の泥土",
+        "story": "ウンブリア州産の天然酸化鉄・マンガン泥土顔料（生のアンバー土）。"
+    },
+    "バーントアンバー": {
+        "motif": "ウンブリアのアンバー土を高温で黒焼き",
+        "story": "ローアンバーを強火で焼成（burnt）して一段と黒みを強めた極暗茶褐色。"
+    },
+    "ローアンバー": {
+        "motif": "イタリア・ウンブリア地方の泥土",
+        "story": "ウンブリア州産の天然酸化鉄・マンガン泥土顔料（生のアンバー土）。"
+    },
+    "ネープルスイエロー": {
+        "motif": "イタリア・ナポリの火山性黄色土",
+        "story": "ナポリ（Naples）近郊のヴェスヴィオ火山周辺の土から作られた黄色顔料。"
+    },
+    "ジョンブリアン": {
+        "motif": "フランス王室の絵画(貴族)",
+        "story": "フランス語で『輝く黄色』を意味するアンチモン酸鉛の人工顔料。"
+    },
+    "黄檗色": {
+        "motif": "キハダの内皮(フラボンの蛍光黄)",
+        "story": "ミカン科キハダの内皮を煎じて染める鮮明な黄緑。防虫薬用としても有名。"
+    },
+    "海松色": {
+        "motif": "浅海に茂る海藻ミル(増えるワカメ)",
+        "story": "浅海の岩に着生する緑藻『ミル（海松）』のような、黒ずんだ暗緑色。"
+    },
+    "鶸色": {
+        "motif": "窓辺の小鳥マヒワの羽",
+        "story": "スズメ目マヒワのオスの羽毛に見られる明るい黄緑色。"
+    },
+    "シャトルーズグリーン": {
+        "motif": "修道院のリキュール酒",
+        "story": "フランスのシャトルーズ修道院に伝わる秘伝の薬草系リキュールの鮮やかな黄緑色。"
+    },
+    "リーフグリーン": {
+        "motif": "初夏の木々に茂るみずみずしい成葉",
+        "story": "植物の葉（リーフ）のような、落ち着きと生命力のある自然な黄緑。"
+    },
+    "グラスグリーン": {
+        "motif": "一面に広がる牧草・芝生",
+        "story": "みずみずしく茂る牧草（グラス）のような、自然の生命力を感じるくすんだ黄緑。"
+    },
+    "常磐色": {
+        "motif": "冬も枯れず青々とした松の古木",
+        "story": "松や杉のように年中変わらず緑を保つ常緑樹の葉の色。不老長寿の象徴。"
+    },
+    "緑青色": {
+        "motif": "ニューヨーク自由の女神の銅サビ",
+        "story": "銅が酸化して生じる青緑色のサビ（塩基性炭酸銅）。神社仏閣屋根や自由の女神。"
+    },
+    "アップルグリーン": {
+        "motif": "木からもいだばかりの青リンゴ",
+        "story": "グラニースミスなどの青リンゴの果皮のような爽快でフレッシュな黄緑。"
+    },
+    "ミントグリーン": {
+        "motif": "冷たいペパーミントアイスクリーム",
+        "story": "ハッカ（ミント）の葉のような、清涼感あふれる明るい緑色。"
+    },
+    "マラカイトグリーン": {
+        "motif": "孔雀の羽模様を持つ孔雀石",
+        "story": "塩基性炭酸銅の鉱石（孔雀石）から作られる深みのある伝統緑色顔料。"
+    },
+    "ボトルグリーン": {
+        "motif": "ワインやシャンパンの濃緑色のガラス瓶",
+        "story": "中身を光から保護するために作られた、遮光用ガラスワインボトルの深緑色。"
+    },
+    "鉄色": {
+        "motif": "鉄瓶・鉄器の酸化被膜",
+        "story": "鉄を熱して黒サビ被膜を作った鉄瓶のような、深く沈んだ暗い青緑。"
+    },
+    "ピーコックグリーン": {
+        "motif": "庭に舞う美しいクジャクの羽",
+        "story": "オスのクジャクの胸から首にかけての青緑色の光沢羽毛。"
+    },
+    "ナイルブルー": {
+        "motif": "ナイル川の水面・ピラミッドの蜃気楼",
+        "story": "アフリカの大河ナイル川の水の色に由来する、穏やかなくすみのある青。"
+    },
+    "新橋色": {
+        "motif": "新橋の芸妓が流行らせたハイカラ着物",
+        "story": "明治後期に新橋の芸者衆がこぞって愛用した舶来化学染料の青緑。"
+    },
+    "納戸色": {
+        "motif": "江戸の物置部屋・納戸の暗がり",
+        "story": "納戸の暗がりや奥向きの幕、衣服の裏地などに愛用された江戸の粋で渋い青緑。"
+    },
+    "甕覗": {
+        "motif": "藍染めの瓶を少し覗いた水",
+        "story": "藍染めのかめに糸や布をほんの少し浸した（覗かせた）だけの、極めて淡い微かな青緑。"
+    },
+    "縹色": {
+        "motif": "ツユクサの青い花弁による古来の染料",
+        "story": "ツユクサやアイ（藍）で染めた古代日本の代表的青色。階位の衣服色。"
+    },
+    "セルリアンブルー": {
+        "motif": "窓から望む抜けるような青空",
+        "story": "ラテン語のカエルレウム(天空・青空)由来のコバルト錫酸塩顔料。"
+    },
+    "ミッドナイトブルー": {
+        "motif": "深夜零時の月明かりに浮かぶ漆黒の夜空",
+        "story": "深夜の空の色。夜会のフォーマルタキシードでは黒よりも黒く見えるとされる。"
+    },
+    "藤色": {
+        "motif": "藤棚から垂れ下がる満開のフジの花房",
+        "story": "平安貴族に愛されたフジの花房の色。藤原氏の栄華を象徴する雅な紫。"
+    },
+    "江戸紫": {
+        "motif": "歌舞伎『助六』の紫鉢巻・江戸の今様紫",
+        "story": "武蔵野のムラサキ草で染めた青みの紫。粋を重んじる江戸っ子に熱狂された。"
+    },
+    "古代紫": {
+        "motif": "平安貴族の十二単の雅な京紫",
+        "story": "江戸紫に対して、古くから京や奈良の宮廷貴族に愛された赤みの強い高貴な紫。"
+    },
+    "ライラック": {
+        "motif": "花瓶のライラック(リラ)の花",
+        "story": "ヨーロッパで春を告げるライラック（リラ）の芳香ある淡い紫色の花。"
+    },
+    "銀鼠": {
+        "motif": "江戸の四十八茶百鼠・粋な武士の着物",
+        "story": "銀のような上品な光沢を帯びた明るい灰色。江戸町人に粋として大流行。"
+    },
+    "茶鼠": {
+        "motif": "江戸庶民の粋な着物",
+        "story": "奢侈禁止令の下で大流行した「四十八茶百鼠」の代表格。茶色みを帯びた上品な鼠色。"
+    },
+    "利休鼠": {
+        "motif": "千利休の侘び茶室・緑み鼠色の羽織",
+        "story": "茶人・千利休好みの緑みを含んだ渋い灰色。江戸後期に大流行した四十八茶百鼠。"
+    },
+    "煤竹色": {
+        "motif": "囲炉裏の上で百年煙に燻された天井の竹",
+        "story": "茅葺き民家の囲炉裏の煙で長い年月燻された竹のような、黒褐色の貴重竹材。"
+    },
+    "スレートグレー": {
+        "motif": "ヨーロッパの洋館屋根に敷かれた天然粘板岩",
+        "story": "薄く割れる天然粘板岩（スレート）の青みを帯びた重厚な暗灰色。"
+    },
+    "ランプブラック": {
+        "motif": "油煙を集めて練り上げた書道の固形墨",
+        "story": "油を燃やした煤（油煙・ランプスス）を集めて膠で固めた伝統的な純黒顔料。"
+    },
+    "サックスブルー": {
+        "motif": "ザクセン兵士の制服",
+        "story": "ドイツ・ザクセン（サクソニー）地方の兵士が着用した藍染めの軍服に由来する穏やかな青。"
+    },
+    "ローズピンク": {
+        "motif": "庭園に咲く紫みのピンク薔薇",
+        "story": "紫みを帯びたピンク色のバラの花にちなむ優美な花色。明るく華やかな女性らしさを表現。"
+    },
+    "バーガンディー": {
+        "motif": "ブルゴーニュの上極赤ワイン",
+        "story": "フランス・ブルゴーニュ（英名バーガンディ）産の芳醇な赤ワインに由来する深い暗赤色。"
+    },
+    "桜色": {
+        "motif": "春風に舞うソメイヨシノの花びら",
+        "story": "満開の桜の花びらのような、ほんのりと赤みを帯びた白色に近い淡紅。"
+    },
+    "紅梅色": {
+        "motif": "清少納言『枕草子』の早春の紅梅",
+        "story": "早春に咲くウメの赤い花の色。『枕草子』でも薄紅梅の美しさが称えられる。"
+    },
+    "珊瑚色": {
+        "motif": "宝石箱の赤珊瑚の首飾り",
+        "story": "地中海や土佐湾で採取される宝石サンゴの明るいピンクみの赤。"
+    },
+    "茜色": {
+        "motif": "アカネの根染料・夕焼けの空",
+        "story": "『あかねさす』と万葉集にも詠まれた、アカネ根で染める古い赤。"
+    },
+    "朱色": {
+        "motif": "印鑑の朱肉・鳥居の朱",
+        "story": "天然の硫化水銀（辰砂）から作られる日本の代表的伝統赤顔料。"
+    },
+    "ワインレッド": {
+        "motif": "グラスに注がれた芳醇な赤ワイン",
+        "story": "熟成した赤ワインのような、深く格調高いコクのある赤紫。"
+    },
+    "ボルドー": {
+        "motif": "フランス・ボルドー地方の重厚な赤ワイン",
+        "story": "ボルドー産赤ワインのような、黒みを帯びた極めて深いワイン色。"
+    },
+    "カーマイン": {
+        "motif": "サボテンの寄生虫(エンジムシ)",
+        "story": "コチニールカイガラムシから抽出される染料。鮮烈な真紅。"
+    },
+    "バーミリオン": {
+        "motif": "辰砂鉱石・人工硫化水銀",
+        "story": "朱色の英語名。古くから画家が愛用した高価な朱赤顔料。"
+    },
+    "スカーレット": {
+        "motif": "緋色のテーブルクロス",
+        "story": "ペルシャ語で高級毛織物を意味するsqalatに由来する緋赤。"
+    },
+    "サーモンピンク": {
+        "motif": "お皿に並ぶ新鮮な鮭(サーモン)の切り身",
+        "story": "サケ（サーモン）の身のような、アスタキサンチン由来のサーモン色。"
+    },
+    "煉瓦色": {
+        "motif": "赤土を焼き固めた赤レンガ塀",
+        "story": "粘土を高温焼成した赤煉瓦の色。明治の洋風建築ブームで定着。"
+    },
+    "栗色": {
+        "motif": "秋の実り・ツヤのある栗の皮",
+        "story": "熟したクリの実の表面の鬼皮のような、温かみと深みのある赤みの暗い茶色。"
+    },
+    "チョコレート": {
+        "motif": "カカオを高配合したダークチョコレート",
+        "story": "カカオマスから作られるビターチョコレートのような黒褐色の甘い色。"
+    },
+    "ピーチ": {
+        "motif": "みずみずしい白桃の果皮",
+        "story": "熟したモモ（白桃）の果肉や果皮のような、優しいピンクみの淡い黄赤。"
+    },
+    "山吹色": {
+        "motif": "窓の外のヤマブキの花",
+        "story": "春に咲くヤマブキの花の色。小判の黄金色にも例えられる。"
+    },
+    "黄土色": {
+        "motif": "大地を覆う堆積土の天然黄土顔料",
+        "story": "天然の含水酸化鉄鉱を含む粘土から採取される、人類最古の天然土顔料。"
+    },
+    "芥子色": {
+        "motif": "すり鉢で練り上げた和ガラシ粉末",
+        "story": "カラシナの種子を粉末にして練った和芥子のような、渋く深みのある黄色。"
+    },
+    "マリーゴールド": {
+        "motif": "花瓶のキンセンカ・マリーゴールド",
+        "story": "聖母マリアの黄金の花に由来する、鮮やかなオレンジ色の花色。"
+    },
+    "ベージュ": {
+        "motif": "未漂白の絹織物(フランス語écru)",
+        "story": "フランス語で『自然のままの』を意味するécru。未加工の絹や麻の淡褐色。"
+    },
+    "セピア": {
+        "motif": "コウイカの墨袋から採った水彩絵具墨汁",
+        "story": "ギリシャ語でイカを意味するsepia。コウイカのイカスミから作られた茶褐色絵具。"
+    },
+    "カーキー": {
+        "motif": "土埃にまみれた軍服",
+        "story": "ヒンディー語で『土埃（khak）』を意味する英領インド軍の迷彩服色。"
+    },
+    "ブロンド": {
+        "motif": "金髪女性のなびく豊かな髪",
+        "story": "北欧・ゲルマン系の金髪（ブロンドヘア）のような柔らかな黄褐色。"
+    },
+    "クリームイエロー": {
+        "motif": "ボウルに泡立てたカスタードクリーム",
+        "story": "生クリームやカスタードクリームのような、まろやかで淡い黄色。"
+    },
+    "カナリヤ": {
+        "motif": "鳥かごのカナリヤ",
+        "story": "カナリア諸島原産の小鳥カナリアの羽毛のような鮮黄。"
+    },
+    "オリーブ": {
+        "motif": "オリーブの熟した実・オイル",
+        "story": "地中海特産のオリーブの成熟した果実のような黒ずんだ黄緑。"
+    },
+    "レモンイエロー": {
+        "motif": "テーブルの皿のレモン",
+        "story": "熟したレモンの果皮のような冴えたさわやかな黄色。"
+    },
+    "鶯色": {
+        "motif": "春を告げるウグイスのオリーブ色羽毛",
+        "story": "春告鳥ウグイスの背の羽のような渋い黄緑色（メジロと混同されやすい）。"
+    },
+    "萌黄": {
+        "motif": "春先に芽吹くネギの若芽",
+        "story": "春に萌え出るネギの芽のような、若々しく強い黄緑色。"
+    },
+    "オリーブグリーン": {
+        "motif": "オリーブの葉の灰緑色の裏面",
+        "story": "オリーブの葉や果実のような、灰色味の強い沈んだオリーブ系の緑。"
+    },
+    "若竹色": {
+        "motif": "庭にすくすく育つ若い真竹",
+        "story": "その年に生え出た若々しい竹の幹のようなみずみずしい緑色。"
+    },
+    "青磁色": {
+        "motif": "中国宋代の青磁花瓶・秘色(ひそく)",
+        "story": "中国宋代の青磁陶器の釉薬のような、鉄分による青みがかった神秘の淡緑。"
+    },
+    "コバルトグリーン": {
+        "motif": "リンマンの小瓶(酸化亜鉛・コバルト)",
+        "story": "スウェーデンの化学者リンマンが発見した無機緑色顔料。"
+    },
+    "エメラルドグリーン": {
+        "motif": "王冠にはめ込まれたエメラルド鉱石",
+        "story": "5月の誕生石エメラルド（翠玉）の輝くような透明感ある緑色。"
+    },
+    "ビリジアン": {
+        "motif": "ギネの特許取得フラスコ(含水酸化クロム)",
+        "story": "1859年フランスのギネが製法特許を取得した、透明で堅牢な含水酸化クロム絵具。"
+    },
+    "浅葱色": {
+        "motif": "ネギの葉の浅い青み(新選組羽織)",
+        "story": "タデアイで浅く染めた緑みの青。新選組の隊服羽織色としても有名。"
+    },
+    "空色": {
+        "motif": "抜けるように澄み切った昼の青空",
+        "story": "雲ひとつない快晴の昼間の空の色。清々しく明るい淡い青。"
+    },
+    "藍色": {
+        "motif": "タデアイを発酵させた藍染めの甕",
+        "story": "タデアイを発酵させた『すくも』で染める日本の伝統的深い青色。"
+    },
+    "瑠璃色": {
+        "motif": "宝石箱のラピスラズリ宝飾",
+        "story": "仏教の七宝のひとつ『瑠璃（ラピスラズリ）』の深い至高の青紫色。"
+    },
+    "群青色": {
+        "motif": "壁に飾られた聖母マリアのマント",
+        "story": "藍銅鉱（アズライト）の青い結晶粉末から作られる日本の伝統岩絵具。"
+    },
+    "ターコイズブルー": {
+        "motif": "トルコ石(トルコを経由した石)",
+        "story": "ペルシャ産トルコ石がトルコ経由で欧州に届いたことから命名。"
+    },
+    "マリンブルー": {
+        "motif": "海軍水兵のセーラー服",
+        "story": "外洋の深海のような濃い青色。水兵（マリン）の制服色。"
+    },
+    "シアン": {
+        "motif": "印刷の三原色インク(Cyan)",
+        "story": "色料の三原色のひとつ。ギリシャ語で暗い青を意味するcyanos由来。"
+    },
+    "スカイブルー": {
+        "motif": "晴天の澄みきった青空",
+        "story": "澄み渡る昼の青空を象徴する、明るく爽快な青。空色（そらいろ）の英語名として広く定着。"
+    },
+    "ベビーブルー": {
+        "motif": "生まれたての男児のベビー服・産着",
+        "story": "西洋で男の赤ちゃんの産着やお祝いに使われる、清浄で淡いパステル青。"
+    },
+    "コバルトブルー": {
+        "motif": "棚に並ぶコバルトの小瓶",
+        "story": "酸化コバルトとアルミナから作られる、極めて耐光性の高い青。"
+    },
+    "ネービーブルー": {
+        "motif": "英国海軍(Royal Navy)士官の制服",
+        "story": "1748年に英国海軍の公式制服色に定められた格式ある濃紺色。"
+    },
+    "ウルトラマリンブルー": {
+        "motif": "海を越えてきたラピスラズリ鉱石",
+        "story": "『海を越えて渡来した』という意味の、瑠璃から作られた至高の青。"
+    },
+    "桔梗色": {
+        "motif": "花瓶に生けられたキキョウの花",
+        "story": "秋の七草のひとつ、キキョウの花の凛とした鮮やかな青紫。"
+    },
+    "バイオレット": {
+        "motif": "森に咲くニオイスミレの花",
+        "story": "スミレの花の色。可視光線の最短波長領域（菫色）の代表色。"
+    },
+    "茄子紺": {
+        "motif": "ツヤツヤと輝く新鮮なナスの皮",
+        "story": "熟したナスの実の表皮のような、黒みを帯びた艶のある深い紫。"
+    },
+    "菖蒲色": {
+        "motif": "水辺に咲き誇るアヤメの花",
+        "story": "初夏に花咲くアヤメ（ショウブ）の花弁のような華やかな紫。"
+    },
+    "ラベンダー": {
+        "motif": "見渡す限りの紫のラベンダー畑",
+        "story": "地中海原産のシソ科ハーブ・ラベンダーの花の心安らぐ淡い青紫。"
+    },
+    "モーブ": {
+        "motif": "化学者パーキンの合成染料フラスコ",
+        "story": "1856年ウィリアム・パーキンが世界で初めて偶然合成した人工染料第一号。"
+    },
+    "パープル": {
+        "motif": "貝紫染料で染めた古代ローマ皇帝の衣",
+        "story": "古代地中海の巻貝（シリアツブリボラ）の内臓から採取した高貴な紫。"
+    },
+    "牡丹色": {
+        "motif": "着物の豪華な牡丹の花柄",
+        "story": "『百花の王』と称される大輪のボタンの花のような艶やかな赤紫。"
+    },
+    "マゼンタ": {
+        "motif": "イタリア独立戦争マゼンタの戦い",
+        "story": "1859年マゼンタの戦いの直後に発見されたアニリン染料フクシンの別名。"
+    },
+    "生成り色": {
+        "motif": "さらし加工前の素朴な麻や綿布",
+        "story": "漂白や染色をしていない天然の麻や綿糸そのままの素朴なアイボリー色。"
+    },
+    "アイボリー": {
+        "motif": "古代の象牙彫刻工芸品",
+        "story": "象牙（アイボリー）のような温かみのあるクリームがかった灰白色。上品で格調高い工芸品の色。"
+    },
+    "シルバーグレー": {
+        "motif": "銀細工のスプーン・フォーク洋食器",
+        "story": "磨かれた銀器（シルバー）の落ち着いた気品あるグレー。"
+    },
+    "チャコールグレー": {
+        "motif": "デッサン用の木炭・備長炭の木炭",
+        "story": "木炭（charcoal）のような、黒に極めて近いマットで深い暗灰色。"
+    },
+    "ベビーピンク": {
+        "motif": "欧米の乳幼児の産着・ベビー服",
+        "story": "欧米で乳幼児服の標準色として愛される、極めて淡く優しい桜貝のようなピンク。"
+    },
+    "松葉色": {
+        "motif": "年中緑を保つ常緑樹・松の葉",
+        "story": "一年中青々とした葉を絶やさない松の葉のような、深みと落ち着きのある渋い緑。"
+    },
+    "杜若色": {
+        "motif": "水辺に凛と咲くカキツバタの花",
+        "story": "初夏（5月）に水辺に咲くアヤメ科カキツバタの鮮やかな青紫色の花に由来する伝統美。"
+    },
+    "ウイスタリア": {
+        "motif": "初夏に揺れる藤棚の藤の花",
+        "story": "日本原産の藤（フジ）の英語名に由来し、19世紀末に合成染料の出現で流行した青紫色。"
+    },
+    "鴇色": {
+        "motif": "大空を飛翔するトキの美しい風切羽",
+        "story": "天然記念物トキ（朱鷺）の風切羽の裏に見られる、息をのむような淡いピンク。"
+    }
+};
+
+    const TONE_SCENE_META = {
+        'v': { label: 'v: ビビッド (鮮やかな)', desc: '純色トーン。最も冴えた最高彩度の原色群。各色相の代表色。', bgTheme: 'linear-gradient(135deg, #fff1f2 0%, #fffbeb 100%)', textColor: '#0f172a' },
+        'b': { label: 'b: ブライト (明るい・華やかな)', desc: '明清色トーン。春の花々や陽光のような明るく華やかな色群。', bgTheme: 'linear-gradient(135deg, #fff7ed 0%, #fefce8 100%)', textColor: '#0f172a' },
+        'dp': { label: 'dp: ディープ (濃い・深い)', desc: '暗清色トーン。ワインや常緑樹、夜の静寂を感じる深く濃い色群。', bgTheme: 'linear-gradient(135deg, #fdf2f8 0%, #f5f3ff 100%)', textColor: '#0f172a' },
+        'dk': { label: 'dk: ダーク (暗い・重厚な)', desc: '暗清色〜暗中間色。重厚な木製家具や伝統工芸、大地を感じる暗い色群。', bgTheme: 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)', textColor: '#0f172a' },
+        'p': { label: 'p: ペール (薄い・淡い)', desc: '明清色トーン。朝霧や生まれたての淡い色彩。パステル調の優しい色群。', bgTheme: 'linear-gradient(135deg, #faf5ff 0%, #eff6ff 100%)', textColor: '#0f172a' },
+        'lt': { label: 'lt: ライト (浅い・爽やかな)', desc: '明清色トーン。澄んだ空や初夏の風のように軽やかで爽快な色群。', bgTheme: 'linear-gradient(135deg, #f0fdfa 0%, #f0f9ff 100%)', textColor: '#0f172a' },
+        'sf': { label: 'sf: ソフト (柔らかな・穏やかな)', desc: '中間色トーン。くもり空やアンティークのように穏やかで柔らかな色群。', bgTheme: 'linear-gradient(135deg, #fefce8 0%, #f1f5f9 100%)', textColor: '#0f172a' },
+        'd': { label: 'd: ダル (鈍い・深みの中間色)', desc: '中間色トーン。煉瓦や黄土、陶器のような落ち着いた深みのある色群。', bgTheme: 'linear-gradient(135deg, #fffbeb 0%, #f8fafc 100%)', textColor: '#0f172a' },
+        'ltg': { label: 'ltg: ライトグレイッシュ (明るい灰みの)', desc: '明灰濁色トーン。象牙や茶鼠のように明るい灰みを含んだ上品で穏やかな色群。', bgTheme: 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)', textColor: '#0f172a' },
+        'g': { label: 'g: グレイッシュ (灰みの・侘び寂び)', desc: '暗灰濁色トーン。苔や瓦、枯葉のように灰みを含んだ渋い日本の伝統美。', bgTheme: 'linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%)', textColor: '#0f172a' },
+        'dkg': { label: 'dkg: ダークグレイッシュ (暗い灰みの・極暗色)', desc: '極暗灰濁色トーン。深夜や煤、漆黒に近い極限の深みを持つ色群。', bgTheme: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)', textColor: '#f8fafc' },
+        'n': { label: '無彩色 (白・灰・黒)', desc: '彩度を持たないアクロマティックな色相。白・灰色・黒の明度グラデーション。', bgTheme: 'linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%)', textColor: '#0f172a' }
+    };
+
+    function buildSceneMemoryData() {
+        const result = {};
+        const toneKeys = ['v', 'b', 'dp', 'dk', 'p', 'lt', 'sf', 'd', 'ltg', 'g', 'dkg', 'n'];
+
+        toneKeys.forEach(tk => {
+            const isAchromatic = (tk === 'n' || tk === '無彩色');
+            const colors = allColorData.filter(c => {
+                if (isAchromatic) {
+                    return c.tones && (c.tones.includes('無彩色') || c.tones.includes('n'));
+                }
+                return c.tones && c.tones.includes(tk);
+            });
+
+            // 色相番号順にソート
+            colors.sort((a, b) => {
+                const hA = getToneHueNum(a, tk);
+                const hB = getToneHueNum(b, tk);
+                if (hA !== hB) return hA - hB;
+                return (a.id || 0) - (b.id || 0) || a.name.localeCompare(b.name, 'ja');
+            });
+
+            // このトーン内のPCCSトークンごとの色名マップを作成
+            const tokenToNames = new Map();
+            colors.forEach(c => {
+                const toks = getColorPccsForTone(c, tk);
+                toks.forEach(t => {
+                    if (!tokenToNames.has(t)) tokenToNames.set(t, []);
+                    if (!tokenToNames.get(t).includes(c.clean_name)) {
+                        tokenToNames.get(t).push(c.clean_name);
+                    }
+                });
+            });
+
+            const items = [];
+            colors.forEach(c => {
+                const toks = getColorPccsForTone(c, tk);
+                const primaryPccs = toks.join(' ') || c.pccs;
+                const sameNamesSet = new Set();
+                toks.forEach(t => {
+                    (tokenToNames.get(t) || []).forEach(n => sameNamesSet.add(n));
+                });
+                const sameNames = Array.from(sameNamesSet);
+                const otherNames = sameNames.filter(n => n !== c.clean_name);
+                const m = COLOR_SCENE_MOTIFS[c.clean_name] || { motif: `${c.clean_name}のモチーフ`, story: c.origin };
+
+                items.push({
+                    pccs: primaryPccs,
+                    primaryToken: toks[0] || c.pccs,
+                    name: c.name,
+                    clean_name: c.clean_name,
+                    grade: c.grade,
+                    category: c.category,
+                    munsell: c.munsell,
+                    hex: c.hex,
+                    motif: m.motif,
+                    story: m.story,
+                    samePccsNames: sameNames,
+                    otherSamePccsNames: otherNames,
+                    hueNum: getToneHueNum(c, tk)
+                });
+            });
+
+            // PCCSグループ（セクション表示用）
+            const pccsGroups = [];
+            const pccsMap = new Map();
+            items.forEach(it => {
+                const k = it.primaryToken;
+                if (!pccsMap.has(k)) {
+                    const grp = {
+                        pccs: k,
+                        hueNum: it.hueNum,
+                        colorNames: tokenToNames.get(k) || [it.clean_name],
+                        items: []
+                    };
+                    pccsMap.set(k, grp);
+                    pccsGroups.push(grp);
+                }
+                pccsMap.get(k).items.push(it);
+            });
+
+            result[tk] = {
+                ...(TONE_SCENE_META[tk] || {}),
+                items: items,
+                pccsGroups: pccsGroups,
+                tokenToNames: Object.fromEntries(tokenToNames)
+            };
+        });
+
+        return result;
+    }
+
+    var SCENE_MEMORY_DATA = null;
     var sceneActiveTone = 'v';
     var sceneMaskMode = false; // true: 目隠し暗記テストモード
     var sceneSelectedColor = null;
@@ -14402,9 +15231,10 @@ var HARMONY_PRACTICE_DATABASE = [
     }
 
     function selectSceneItem(pccs, name) {
+        if (!SCENE_MEMORY_DATA) SCENE_MEMORY_DATA = buildSceneMemoryData();
         const toneData = SCENE_MEMORY_DATA[sceneActiveTone];
         if (!toneData) return;
-        const item = toneData.items.find(x => x.name === name || x.pccs === pccs);
+        const item = toneData.items.find(x => x.name === name || x.clean_name === name || x.pccs === pccs);
         sceneSelectedColor = item || null;
         render();
     }
@@ -14419,10 +15249,11 @@ var HARMONY_PRACTICE_DATABASE = [
         }
     }
 
-    // 情景暗記マップ描画関数
+    // 情景暗記マップ描画関数 (図鑑PCCS完全準拠・色番号順・同PCCS色名記載)
     function renderSceneMemoryMapView() {
+        if (!SCENE_MEMORY_DATA) SCENE_MEMORY_DATA = buildSceneMemoryData();
         const toneData = SCENE_MEMORY_DATA[sceneActiveTone] || SCENE_MEMORY_DATA['v'];
-        const toneKeys = ['v', 'b', 'dp', 'dk', 'p', 'lt', 'sf', 'd', 'g', 'dkg', 'n'];
+        const toneKeys = ['v', 'b', 'dp', 'dk', 'p', 'lt', 'sf', 'd', 'ltg', 'g', 'dkg', 'n'];
 
         let html = `
             <div style="background:#ffffff; border:1px solid #cbd5e1; border-radius:12px; padding:16px; margin-bottom:16px; box-shadow:0 2px 6px rgba(0,0,0,0.03);">
@@ -14430,11 +15261,11 @@ var HARMONY_PRACTICE_DATABASE = [
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1.5px solid #e2e8f0; padding-bottom:10px; margin-bottom:12px; flex-wrap:wrap; gap:8px;">
                     <div>
                         <div style="display:flex; gap:6px; align-items:center;">
-                            <span style="font-size:0.8rem; font-weight:800; color:#2563eb; background:#eff6ff; padding:2px 8px; border-radius:4px; border:1px solid #bfdbfe;">情景連想ビジュアル</span>
+                            <span style="font-size:0.8rem; font-weight:800; color:#2563eb; background:#eff6ff; padding:2px 8px; border-radius:4px; border:1px solid #bfdbfe;">公式準拠</span>
                             <h2 style="font-size:1.15rem; font-weight:800; color:#0f172a; margin:0;">トーン別 情景ストーリー暗記マップ</h2>
                         </div>
                         <div style="font-size:0.75rem; color:#64748b; margin-top:3px;">
-                            部屋・生活シーンの物語モチーフ（動植物・実物・産地・歴史人物）で慣用色名を直感的に記憶できます
+                            図鑑PCCS完全同期・色番号順。同じPCCSの色名まとめ ＆ 由来モチーフで直感的に暗記できます
                         </div>
                     </div>
                     <div style="display:flex; gap:8px; align-items:center;">
@@ -14444,59 +15275,111 @@ var HARMONY_PRACTICE_DATABASE = [
                     </div>
                 </div>
 
-                <!-- 11大トーン選択タブバー -->
+                <!-- 12大トーン選択タブバー (ltgトーン含む全トーン網羅) -->
                 <div style="display:flex; gap:4px; overflow-x:auto; padding-bottom:8px; margin-bottom:12px;">
                     ${toneKeys.map(k => {
-                        const tInfo = SCENE_MEMORY_DATA[k];
+                        const tInfo = SCENE_MEMORY_DATA[k] || {};
                         const isAct = (sceneActiveTone === k);
+                        const cnt = (tInfo.items || []).length;
                         return `
                             <button class="sub-nav-chip ${isAct ? 'active' : ''}" onclick="setSceneTone('${k}')" style="white-space:nowrap; font-size:0.8rem; padding:6px 12px;">
-                                ${k.toUpperCase()} (${tInfo.items.length}色)
+                                ${k.toUpperCase()} (${cnt}色)
                             </button>
                         `;
                     }).join('')}
                 </div>
 
                 <!-- トーン解説バナー -->
-                <div style="background:${toneData.bgTheme}; border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; margin-bottom:14px; color:${toneData.textColor || '#0f172a'};">
+                <div style="background:${toneData.bgTheme}; border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; margin-bottom:12px; color:${toneData.textColor || '#0f172a'};">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;">
                         <strong style="font-size:0.95rem;">【${toneData.label}】</strong>
-                        <span style="font-size:0.75rem; opacity:0.85;">収録色数: 全 ${toneData.items.length} 色</span>
+                        <span style="font-size:0.75rem; opacity:0.85; font-weight:700;">収録色数: 全 ${toneData.items.length} 色 (${toneData.pccsGroups.length} PCCSグループ)</span>
                     </div>
                     <div style="font-size:0.8rem; margin-top:3px; opacity:0.9;">${toneData.desc}</div>
                 </div>
 
-                <!-- 情景連想ステージ (カード・モチーフグリッド) -->
-                <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); gap:12px;">
-                    ${toneData.items.map(item => {
-                        const hex = getPccsHex(item.pccs);
-                        const isSelected = sceneSelectedColor && sceneSelectedColor.name === item.name;
-                        const isMasked = sceneMaskMode && (!sceneSelectedColor || sceneSelectedColor.name !== item.name);
+                <!-- 同じPCCS記号の収録色クイックまとめインデックス -->
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:8px 12px; margin-bottom:16px;">
+                    <div style="font-size:0.78rem; font-weight:800; color:#334155; margin-bottom:6px; display:flex; align-items:center; gap:6px;">
+                        <span>🎯 【同じPCCSの収録色名まとめ一覧】</span>
+                        <span style="font-size:0.7rem; color:#64748b; font-weight:normal;">(タップでそのPCCSの位置へスクロール)</span>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                        ${toneData.pccsGroups.map(grp => {
+                            const domId = 'pccs-sec-' + grp.pccs.replace(/[^a-zA-Z0-9]/g, '_');
+                            return `
+                                <div onclick="var el=document.getElementById('${domId}'); if(el) el.scrollIntoView({behavior:'smooth'});" style="cursor:pointer; background:#ffffff; border:1px solid #cbd5e1; border-radius:6px; padding:3px 8px; font-size:0.74rem; display:inline-flex; align-items:center; gap:4px; box-shadow:0 1px 2px rgba(0,0,0,0.03);">
+                                    <strong style="color:#2563eb; font-weight:800;">${grp.pccs}:</strong>
+                                    <span style="color:#0f172a; font-weight:700;">${sceneMaskMode ? '？？？' : grp.colorNames.join(', ')}</span>
+                                </div>
+                            `;
+                        }).join('')}
+                    </div>
+                </div>
 
+                <!-- PCCS別・色番号順 グルーピング表示 -->
+                <div style="display:flex; flex-direction:column; gap:16px;">
+                    ${toneData.pccsGroups.map(grp => {
+                        const domId = 'pccs-sec-' + grp.pccs.replace(/[^a-zA-Z0-9]/g, '_');
                         return `
-                            <div class="exam-slot-pair-card" onclick="selectSceneItem('${item.pccs}', '${item.name}')" style="cursor:pointer; background:#ffffff; border:1.5px solid ${isSelected ? '#2563eb' : '#cbd5e1'}; box-shadow:${isSelected ? '0 0 0 2px rgba(37,99,235,0.4)' : '0 1px 3px rgba(0,0,0,0.04)'}; padding:10px; border-radius:8px; transition:transform 0.12s ease;">
-                                <!-- モチーフラベル -->
-                                <div style="font-size:0.72rem; font-weight:800; color:#475569; text-align:center; margin-bottom:4px; height:18px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-                                    📌 ${item.motif}
-                                </div>
-
-                                <!-- 実色カラーカードスウォッチ -->
-                                <div style="width:100%; height:54px; border-radius:4px; background:${hex}; border:1px solid rgba(0,0,0,0.2); box-shadow:0 1px 4px rgba(0,0,0,0.1); margin-bottom:6px; display:flex; align-items:center; justify-content:center;">
-                                    ${isMasked ? `
-                                        <span style="background:rgba(15,23,42,0.7); color:#fff; font-size:0.75rem; font-weight:900; padding:2px 8px; border-radius:9999px;">
-                                            ？？？
+                            <div id="${domId}" style="border:1px solid #e2e8f0; border-radius:10px; padding:12px; background:#fafafa;">
+                                <!-- PCCSグループヘッダー (同じPCCS記号のところに色名を明確に記載) -->
+                                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; border-bottom:1.5px solid #e2e8f0; padding-bottom:8px; margin-bottom:10px;">
+                                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                        <span class="swatch-pill" style="background:#2563eb; color:#fff; font-size:0.82rem; font-weight:800; padding:3px 10px; border-radius:6px;">
+                                            PCCS: ${grp.pccs}
                                         </span>
-                                    ` : ''}
+                                        <span style="font-size:0.85rem; font-weight:800; color:#1e293b;">
+                                            ${sceneMaskMode ? '【収録色名: ？？？】' : `【収録色名: ${grp.colorNames.join('、')}` + '】'}
+                                        </span>
+                                    </div>
+                                    <span style="font-size:0.72rem; color:#64748b; background:#fff; border:1px solid #cbd5e1; padding:2px 8px; border-radius:10px; font-weight:700;">
+                                        ${grp.items.length}色
+                                    </span>
                                 </div>
 
-                                <!-- 色名 ＆ PCCS記号 (目隠しモードでは伏せ字) -->
-                                <div style="text-align:center;">
-                                    <div style="font-size:0.88rem; font-weight:800; color:#0f172a;">
-                                        ${isMasked ? '？？？' : item.name}
-                                    </div>
-                                    <div style="font-size:0.75rem; font-weight:800; color:#2563eb; margin-top:2px;">
-                                        ${isMasked ? '（記号）' : item.pccs}
-                                    </div>
+                                <!-- そのPCCSに属する色カード一覧 (色番号順) -->
+                                <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); gap:10px;">
+                                    ${grp.items.map(item => {
+                                        const isSelected = sceneSelectedColor && (sceneSelectedColor.clean_name === item.clean_name || sceneSelectedColor.name === item.name);
+                                        const isMasked = sceneMaskMode && (!sceneSelectedColor || (sceneSelectedColor.clean_name !== item.clean_name && sceneSelectedColor.name !== item.name));
+
+                                        return `
+                                            <div class="exam-slot-pair-card" onclick="selectSceneItem('${item.pccs}', '${item.clean_name}')" style="cursor:pointer; background:#ffffff; border:1.5px solid ${isSelected ? '#2563eb' : '#cbd5e1'}; box-shadow:${isSelected ? '0 0 0 2px rgba(37,99,235,0.4)' : '0 1px 3px rgba(0,0,0,0.04)'}; padding:10px; border-radius:8px; transition:transform 0.12s ease;">
+                                                <!-- 級バッジ ＆ モチーフ -->
+                                                <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; margin-bottom:4px;">
+                                                    <span style="font-size:0.65rem; padding:1px 5px; border-radius:4px; font-weight:700; ${item.grade === '3級' ? 'background:#e0f2fe; color:#0369a1;' : 'background:#dcfce7; color:#15803d;'}">${item.grade}</span>
+                                                    <div style="font-size:0.72rem; font-weight:800; color:#475569; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; text-align:right;">
+                                                        📌 ${item.motif}
+                                                    </div>
+                                                </div>
+
+                                                <!-- 実色カラーカードスウォッチ -->
+                                                <div style="width:100%; height:54px; border-radius:4px; background:${item.hex}; border:1px solid rgba(0,0,0,0.2); box-shadow:0 1px 4px rgba(0,0,0,0.1); margin-bottom:6px; display:flex; align-items:center; justify-content:center;">
+                                                    ${isMasked ? `
+                                                        <span style="background:rgba(15,23,42,0.7); color:#fff; font-size:0.75rem; font-weight:900; padding:2px 8px; border-radius:9999px;">
+                                                            ？？？
+                                                        </span>
+                                                    ` : ''}
+                                                </div>
+
+                                                <!-- 色名 ＆ PCCS記号 (目隠しモードでは伏せ字) -->
+                                                <div style="text-align:center;">
+                                                    <div style="font-size:0.88rem; font-weight:800; color:#0f172a;">
+                                                        ${isMasked ? '？？？' : item.clean_name}
+                                                    </div>
+                                                    <div style="font-size:0.75rem; font-weight:800; color:#2563eb; margin-top:2px;">
+                                                        ${isMasked ? '（記号）' : item.pccs}
+                                                    </div>
+                                                    ${item.otherSamePccsNames && item.otherSamePccsNames.length > 0 ? `
+                                                        <div style="font-size:0.68rem; color:#64748b; margin-top:3px; background:#eff6ff; border-radius:4px; padding:2px 4px; line-height:1.2;">
+                                                            ${isMasked ? '同PCCS: ？？？' : '同PCCS: ' + item.otherSamePccsNames.join(', ')}
+                                                        </div>
+                                                    ` : ''}
+                                                </div>
+                                            </div>
+                                        `;
+                                    }).join('')}
                                 </div>
                             </div>
                         `;
@@ -14508,14 +15391,14 @@ var HARMONY_PRACTICE_DATABASE = [
                     <div style="background:#f8fafc; border:2px solid #2563eb; border-radius:10px; padding:16px; margin-top:16px; animation:fadeIn 0.2s;">
                         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px; flex-wrap:wrap; gap:8px;">
                             <div style="display:flex; gap:12px; align-items:center;">
-                                <div style="width:58px; height:42px; border-radius:4px; background:${getPccsHex(sceneSelectedColor.pccs)}; border:1.5px solid rgba(0,0,0,0.2); box-shadow:0 2px 5px rgba(0,0,0,0.15);"></div>
+                                <div style="width:58px; height:42px; border-radius:4px; background:${sceneSelectedColor.hex || getPccsHex(sceneSelectedColor.pccs)}; border:1.5px solid rgba(0,0,0,0.2); box-shadow:0 2px 5px rgba(0,0,0,0.15);"></div>
                                 <div>
-                                    <h3 style="font-size:1.15rem; font-weight:800; color:#0f172a; margin:0;">${sceneSelectedColor.name}</h3>
+                                    <h3 style="font-size:1.15rem; font-weight:800; color:#0f172a; margin:0;">${sceneSelectedColor.name || sceneSelectedColor.clean_name}</h3>
                                     <span style="font-size:0.78rem; font-weight:800; color:#2563eb;">PCCS: ${sceneSelectedColor.pccs}</span>
                                     <span style="font-size:0.78rem; color:#64748b; margin-left:8px;">マンセル: ${sceneSelectedColor.munsell}</span>
                                 </div>
                             </div>
-                            <button class="exam-choice-btn" onclick="startQ3FromScene('${sceneSelectedColor.name}')" style="background:#eff6ff; border-color:#2563eb; color:#1d4ed8; font-weight:800;">
+                            <button class="exam-choice-btn" onclick="startQ3FromScene('${sceneSelectedColor.clean_name || sceneSelectedColor.name}')" style="background:#eff6ff; border-color:#2563eb; color:#1d4ed8; font-weight:800;">
                                 ▶ この色で大問3(バッグ配色)を解く ＞
                             </button>
                         </div>
@@ -14523,6 +15406,8 @@ var HARMONY_PRACTICE_DATABASE = [
                         <div style="display:grid; grid-template-columns:auto 1fr; gap:6px 12px; font-size:0.82rem; margin-top:8px; background:#fff; padding:10px; border-radius:6px; border:1px solid #e2e8f0;">
                             <strong style="color:#475569;">系統色名:</strong>
                             <span style="color:#0f172a; font-weight:700;">${sceneSelectedColor.category}</span>
+                            <strong style="color:#475569;">同じPCCSの色名:</strong>
+                            <span style="color:#2563eb; font-weight:800;">${(sceneSelectedColor.samePccsNames || [sceneSelectedColor.clean_name || sceneSelectedColor.name]).join('、')}</span>
                             <strong style="color:#475569;">暗記モチーフ:</strong>
                             <span style="color:#0f172a;">${sceneSelectedColor.motif}</span>
                             <strong style="color:#475569;">公式由来解説:</strong>
@@ -16794,15 +17679,25 @@ ${exam.colorQuestion.explanation}
 
     // --- 音声リスニング学習 画面レンダリング ---
     function renderAudioView(area, stats) {
-        let pool = allColorData;
-        if (audioGradeFilter !== 'all') {
-            pool = pool.filter(c => c.grade === audioGradeFilter);
-        }
-        const totalInPool = pool.length;
-        const masteredInPool = pool.filter(c => audioMasteredColors.includes(c.name) || audioMasteredColors.includes(c.clean_name)).length;
-        const remainingCount = audioDeck.length;
+        const isPccsMode = (audioPattern === 'pccs_to_names');
+        let totalInPool = 0;
+        let masteredInPool = 0;
+        let remainingCount = audioDeck.length;
 
-        stats.innerHTML = `音声リスニング学習: 残り ${remainingCount} 色 / 対象 ${totalInPool} 色 (覚えた色: ${masteredInPool} 色)`;
+        if (isPccsMode) {
+            const allPccsDeck = buildAudioPccsDeck(audioGradeFilter);
+            totalInPool = allPccsDeck.length;
+            masteredInPool = allPccsDeck.filter(g => audioPccsMastered.includes(g.pccs)).length;
+            stats.innerHTML = `音声リスニング学習: 残り ${remainingCount} PCCS / 対象 ${totalInPool} PCCS (覚えた: ${masteredInPool})`;
+        } else {
+            let pool = allColorData;
+            if (audioGradeFilter !== 'all') {
+                pool = pool.filter(c => c.grade === audioGradeFilter);
+            }
+            totalInPool = pool.length;
+            masteredInPool = pool.filter(c => audioMasteredColors.includes(c.name) || audioMasteredColors.includes(c.clean_name)).length;
+            stats.innerHTML = `音声リスニング学習: 残り ${remainingCount} 色 / 対象 ${totalInPool} 色 (覚えた色: ${masteredInPool} 色)`;
+        }
 
         // すべて覚えた（残りゼロ）の場合
         if (audioDeck.length === 0) {
@@ -16811,12 +17706,12 @@ ${exam.colorQuestion.explanation}
                     <div style="font-size:3rem; margin-bottom:12px;">🎉</div>
                     <h3 style="font-size:1.3rem; font-weight:900; color:#0f172a; margin:0 0 8px 0;">おめでとうございます！</h3>
                     <p style="font-size:0.9rem; color:#475569; line-height:1.6; margin:0 0 20px 0;">
-                        ${audioGradeFilter === 'all' ? '全127色' : audioGradeFilter} のすべての色を「覚えた！」として除外しました。<br>
+                        ${isPccsMode ? 'すべてのPCCS記号' : (audioGradeFilter === 'all' ? '全127色' : audioGradeFilter)} を「覚えた！」として除外しました。<br>
                         完璧にマスターできています！
                     </p>
                     <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
                         <button onclick="resetAudioMasteredColors()" class="flashcard-btn primary" style="padding:10px 20px; font-size:0.85rem; font-weight:800;">
-                            ↻ 覚えた色をリセットして再学習する
+                            ↻ 覚えたリストをリセットして再学習する
                         </button>
                         <button onclick="setMode('list')" class="flashcard-btn" style="padding:10px 16px; font-size:0.85rem;">
                             図鑑に戻る
@@ -16828,19 +17723,18 @@ ${exam.colorQuestion.explanation}
         }
 
         const current = audioDeck[audioIndex] || audioDeck[0];
-        const gradeBadge = current.grade === '3級' ? 'badge-grade-3' : 'badge-grade-2';
         const isAnswerRevealed = (audioPhase === 'answer');
 
-        // 出題文の取得
-        let displayOrigin = (audioOriginFormat === 'official')
-            ? (current.origin || '')
-            : (current.exam_origin || current.origin || '');
-
-        // フェーズ表示情報
+        // フェーズ表示バッジ
         let phaseBadgeHtml = '';
+        let phaseQuestionLabel = '出題中';
+        if (audioPattern === 'name_to_pccs') phaseQuestionLabel = '色名を出題中';
+        else if (audioPattern === 'pccs_to_names') phaseQuestionLabel = 'PCCS記号を出題中';
+        else phaseQuestionLabel = '由来を出題中';
+
         if (audioPhase === 'origin') {
             phaseBadgeHtml = `<span style="background:#dbeafe; color:#1d4ed8; border:1px solid #93c5fd; font-size:0.75rem; font-weight:800; padding:4px 10px; border-radius:20px; display:inline-flex; align-items:center; gap:4px;">
-                <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#2563eb;"></span> 🔊 由来を出題中...
+                <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#2563eb;"></span> 🔊 ${phaseQuestionLabel}...
             </span>`;
         } else if (audioPhase === 'pause') {
             phaseBadgeHtml = `<span style="background:#fef3c7; color:#b45309; border:1px solid #fde68a; font-size:0.75rem; font-weight:800; padding:4px 10px; border-radius:20px; display:inline-flex; align-items:center; gap:4px;">
@@ -16856,129 +17750,270 @@ ${exam.colorQuestion.explanation}
             </span>`;
         }
 
+        // 出題カードHTMLの生成 (パターン別)
+        let questionCardHtml = '';
+        if (audioPattern === 'name_to_pccs') {
+            // パターン2: 色名 → PCCS
+            const gradeBadge = current.grade === '3級' ? 'badge-grade-3' : 'badge-grade-2';
+            questionCardHtml = `
+                <div style="background:${audioPhase === 'origin' ? '#eff6ff' : '#f8fafc'}; border:1.5px solid ${audioPhase === 'origin' ? '#3b82f6' : '#e2e8f0'}; border-radius:12px; padding:20px; text-align:center; transition:all 0.25s;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <span class="badge ${gradeBadge}">${current.grade}</span>
+                        <span style="font-size:0.75rem; font-weight:800; color:#2563eb;">【問題：PCCS記号を答えよ】</span>
+                    </div>
+                    <div style="font-size:1.85rem; font-weight:900; color:#0f172a; margin:8px 0 4px 0;">
+                        ${current.clean_name}
+                    </div>
+                    ${current.ruby ? `<div style="font-size:0.95rem; color:#64748b; font-weight:700;">（${current.ruby}）</div>` : ''}
+                    <div style="font-size:0.78rem; color:#475569; margin-top:8px;">
+                        系統色名: <strong>${current.category}</strong>
+                    </div>
+                </div>
+            `;
+        } else if (audioPattern === 'pccs_to_names') {
+            // パターン3: PCCS → そのPCCSの色名全部
+            const pHex = getPccsHex(current.pccs);
+            const pTxt = getContrastTextColor(pHex);
+            questionCardHtml = `
+                <div style="background:${audioPhase === 'origin' ? '#eff6ff' : '#f8fafc'}; border:1.5px solid ${audioPhase === 'origin' ? '#3b82f6' : '#e2e8f0'}; border-radius:12px; padding:20px; text-align:center; transition:all 0.25s;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                        <div style="display:flex; gap:4px;">
+                            ${current.gradeList.map(g => `<span class="badge ${g === '3級' ? 'badge-grade-3' : 'badge-grade-2'}">${g}</span>`).join('')}
+                        </div>
+                        <span style="font-size:0.75rem; font-weight:800; color:#2563eb;">【問題：このPCCSの色名をすべて答えよ】</span>
+                    </div>
+                    <div style="display:inline-block; margin:8px 0 6px 0;">
+                        <span style="display:inline-flex; align-items:center; justify-content:center; min-width:130px; height:54px; background:${pHex}; color:${pTxt}; font-size:1.85rem; font-weight:900; padding:4px 18px; border-radius:10px; border:1px solid rgba(0,0,0,0.15); box-shadow:0 3px 8px rgba(0,0,0,0.12);">
+                            ${current.pccs}
+                        </span>
+                    </div>
+                    <div style="font-size:0.82rem; font-weight:800; color:#475569; margin-top:4px;">
+                        収録色数: <strong style="color:#2563eb; font-size:0.95rem;">全 ${current.colorNames.length} 色</strong>
+                    </div>
+                </div>
+            `;
+        } else {
+            // パターン1: 由来 → 色名＆PCCS (既存)
+            let displayOrigin = (audioOriginFormat === 'official')
+                ? (current.origin || '')
+                : (current.exam_origin || current.origin || '');
+            questionCardHtml = `
+                <div style="margin-bottom:6px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <div style="font-size:0.75rem; font-weight:800; color:#64748b;">
+                            【出題：${audioOriginFormat === 'official' ? '原文' : '試験仕様'}】
+                        </div>
+                        <div style="display:inline-flex; background:#f1f5f9; padding:2px; border-radius:6px; border:1px solid #e2e8f0; font-size:0.68rem;">
+                            <button type="button" onclick="setAudioOriginFormat('exam')" style="border:none; padding:2px 7px; border-radius:4px; font-weight:700; cursor:pointer; background:${audioOriginFormat !== 'official' ? '#2563eb' : 'transparent'}; color:${audioOriginFormat !== 'official' ? '#fff' : '#64748b'};">試験仕様</button>
+                            <button type="button" onclick="setAudioOriginFormat('official')" style="border:none; padding:2px 7px; border-radius:4px; font-weight:700; cursor:pointer; background:${audioOriginFormat === 'official' ? '#2563eb' : 'transparent'}; color:${audioOriginFormat === 'official' ? '#fff' : '#64748b'};">原文</button>
+                        </div>
+                    </div>
+                    <div style="font-size:0.95rem; line-height:1.65; color:#1e293b; font-weight:500; background:${audioPhase === 'origin' ? '#eff6ff' : '#f8fafc'}; border:1px solid ${audioPhase === 'origin' ? '#bfdbfe' : '#e2e8f0'}; border-radius:10px; padding:14px; transition:all 0.3s;">
+                        ${displayOrigin}
+                    </div>
+                </div>
+            `;
+        }
+
+        // 正解発表カードHTMLの生成 (パターン別)
+        let answerCardHtml = '';
+        if (isAnswerRevealed) {
+            if (audioPattern === 'pccs_to_names') {
+                // パターン3の正解カード (全色一覧カードグリッド)
+                answerCardHtml = `
+                    <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1.5px solid #e2e8f0; padding-bottom:6px;">
+                            <div style="font-size:0.8rem; font-weight:800; color:#059669;">
+                                【正解：PCCS ${current.pccs} の全 ${current.colorNames.length} 色】
+                            </div>
+                            <span style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</span>
+                        </div>
+                        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px;">
+                            ${current.colors.map(c => `
+                                <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:8px; display:flex; gap:10px; align-items:center;">
+                                    <div style="width:44px; height:44px; border-radius:6px; background:${c.hex}; border:1px solid rgba(0,0,0,0.15); box-shadow:0 1px 3px rgba(0,0,0,0.1); flex-shrink:0;"></div>
+                                    <div style="overflow:hidden;">
+                                        <div style="font-size:0.65rem; padding:1px 5px; border-radius:3px; display:inline-block; font-weight:700; margin-bottom:2px; ${c.grade === '3級' ? 'background:#e0f2fe; color:#0369a1;' : 'background:#dcfce7; color:#15803d;'}">${c.grade}</div>
+                                        <div style="font-size:0.9rem; font-weight:800; color:#0f172a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${c.clean_name}</div>
+                                        ${c.ruby ? `<div style="font-size:0.7rem; color:#64748b; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${c.ruby}</div>` : ''}
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            } else if (audioPattern === 'name_to_pccs') {
+                // パターン2の正解カード (PCCS記号特大・実色スウォッチ)
+                const tokens = getColorPccsTokens(current);
+                answerCardHtml = `
+                    <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
+                            <div style="font-size:0.78rem; font-weight:800; color:#059669;">【正解発表：PCCS記号】</div>
+                            <div style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+                            <!-- カラーチップ群 -->
+                            <div style="display:flex; gap:6px;">
+                                ${tokens.map(tok => {
+                                    const pHex = getPccsHex(tok);
+                                    const pTxt = getContrastTextColor(pHex);
+                                    return `
+                                        <div style="text-align:center;">
+                                            <div style="width:72px; height:72px; border-radius:10px; background-color:${pHex}; color:${pTxt}; box-shadow:0 2px 5px rgba(0,0,0,0.15); border:1px solid rgba(0,0,0,0.1); display:flex; flex-direction:column; align-items:center; justify-content:center;">
+                                                <span style="font-size:0.62rem; opacity:0.85; font-weight:700;">PCCS色</span>
+                                                <span style="font-size:1.15rem; font-weight:900;">${tok}</span>
+                                            </div>
+                                            <div style="font-size:0.68rem; font-weight:800; color:#2563eb; margin-top:3px;">${tok}</div>
+                                        </div>
+                                    `;
+                                }).join('')}
+                            </div>
+                            <div>
+                                <div style="font-size:1.6rem; font-weight:900; color:#2563eb; line-height:1.2;">
+                                    PCCS: ${current.pccs}
+                                </div>
+                                <div style="font-size:0.82rem; color:#475569; font-weight:700; margin-top:4px;">
+                                    読み方: ${formatPccsForSpeech(current.pccs)}
+                                </div>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                                    <span class="badge badge-category" style="font-size:0.74rem;">系統色名: ${current.category}</span>
+                                    <span class="badge" style="font-size:0.74rem; background:#f1f5f9; color:#475569;">マンセル: ${current.munsell}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            } else {
+                // パターン1の正解カード (従来)
+                answerCardHtml = `
+                    <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
+                            <div style="font-size:0.75rem; font-weight:800; color:#059669;">【正解発表】</div>
+                            <div style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</div>
+                        </div>
+                        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+                            <div style="text-align:center;">
+                                <div style="width:68px; height:68px; border-radius:10px; background-color:${current.hex}; box-shadow:0 2px 4px rgba(0,0,0,0.15); border:1px solid rgba(0,0,0,0.1);"></div>
+                                <div style="font-size:0.68rem; font-weight:800; color:#64748b; margin-top:3px;">慣用色見本</div>
+                            </div>
+                            <div style="display:flex; gap:6px;">
+                                ${getColorPccsTokens(current).map(tok => {
+                                    const pHex = getPccsHex(tok);
+                                    const pTxt = getContrastTextColor(pHex);
+                                    return `
+                                        <div style="text-align:center;">
+                                            <div style="width:68px; height:68px; border-radius:10px; background-color:${pHex}; color:${pTxt}; box-shadow:0 2px 4px rgba(0,0,0,0.15); border:1px solid rgba(0,0,0,0.1); display:flex; flex-direction:column; align-items:center; justify-content:center;">
+                                                <span style="font-size:0.6rem; opacity:0.85; font-weight:700;">PCCS色</span>
+                                                <span style="font-size:1.05rem; font-weight:900;">${tok}</span>
+                                            </div>
+                                            <div style="font-size:0.68rem; font-weight:800; color:#7c3aed; margin-top:3px;">PCCS見本</div>
+                                        </div>
+                                    `;
+                                }).join('')}
+                            </div>
+                            <div>
+                                <div style="font-size:1.5rem; font-weight:900; color:#0f172a; line-height:1.2;">
+                                    ${current.clean_name}
+                                </div>
+                                ${current.ruby ? `<div style="font-size:0.82rem; color:#64748b; font-weight:700; margin-top:2px;">（${current.ruby}）</div>` : ''}
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                                    <span class="badge badge-pccs" style="font-size:0.78rem;">PCCS: ${current.pccs} (${formatPccsForSpeech(current.pccs)})</span>
+                                    <span class="badge badge-category" style="font-size:0.74rem;">${current.category}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }
+        } else {
+            answerCardHtml = `
+                <div onclick="revealAudioAnswerNow()" style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:12px; padding:18px; text-align:center; cursor:pointer; transition:background 0.2s;" title="クリックすると今すぐ正解を表示します">
+                    <div style="font-size:0.85rem; font-weight:800; color:#64748b;">
+                        ${audioPhase === 'pause' ? '⏳ シンキングタイム中...（タップで今すぐ正解を見る）' : 'タップで正解を表示する ▼'}
+                    </div>
+                    <div style="font-size:0.72rem; color:#94a3b8; margin-top:4px;">音声で自動進行するか、タップすると正解が開示されます</div>
+                </div>
+            `;
+        }
+
+        const masteredCount = isPccsMode ? audioPccsMastered.length : audioMasteredColors.length;
+
         area.innerHTML = `
             <div class="flashcard-container" style="max-width:680px; margin:0 auto;">
-                <!-- 1. 最上部コントロールバー -->
-                <div style="background:#fff; border:1px solid #e2e8f0; border-radius:14px; padding:12px 16px; margin-bottom:14px; box-shadow:0 2px 4px rgba(0,0,0,0.03);">
+                <!-- 1. 音声学習パターン選択バー (3大モード) -->
+                <div style="background:#fff; border:1px solid #e2e8f0; border-radius:14px; padding:10px 14px; margin-bottom:12px; box-shadow:0 2px 4px rgba(0,0,0,0.03);">
+                    <div style="font-size:0.76rem; font-weight:800; color:#475569; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center;">
+                        <span>🎧 【音声リスニング学習パターン】</span>
+                        <span style="font-size:0.7rem; color:#2563eb; font-weight:700;">タップでいつでも切り替え可能</span>
+                    </div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" onclick="setAudioPattern('origin_to_name')" class="flashcard-btn ${audioPattern === 'origin_to_name' ? 'primary' : ''}" style="flex:1; min-width:130px; padding:8px 8px; font-size:0.76rem; font-weight:800;">
+                            ① 由来 → 色名＆PCCS
+                        </button>
+                        <button type="button" onclick="setAudioPattern('name_to_pccs')" class="flashcard-btn ${audioPattern === 'name_to_pccs' ? 'primary' : ''}" style="flex:1; min-width:130px; padding:8px 8px; font-size:0.76rem; font-weight:800;">
+                            ② 色名 → PCCS
+                        </button>
+                        <button type="button" onclick="setAudioPattern('pccs_to_names')" class="flashcard-btn ${audioPattern === 'pccs_to_names' ? 'primary' : ''}" style="flex:1; min-width:130px; padding:8px 8px; font-size:0.76rem; font-weight:800;">
+                            ③ PCCS → その色名全部
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 2. 最上部コントロールバー (級切り替え・進捗) -->
+                <div style="background:#fff; border:1px solid #e2e8f0; border-radius:14px; padding:10px 16px; margin-bottom:12px; box-shadow:0 2px 4px rgba(0,0,0,0.03);">
                     <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                         <!-- 級切り替え -->
                         <div style="display:flex; gap:4px;">
-                            <button onclick="setAudioGradeFilter('all')" class="flashcard-btn ${audioGradeFilter === 'all' ? 'primary' : ''}" style="padding:5px 9px; font-size:0.74rem;">全127色</button>
-                            <button onclick="setAudioGradeFilter('3級')" class="flashcard-btn ${audioGradeFilter === '3級' ? 'primary' : ''}" style="padding:5px 9px; font-size:0.74rem;">3級のみ</button>
-                            <button onclick="setAudioGradeFilter('2級')" class="flashcard-btn ${audioGradeFilter === '2級' ? 'primary' : ''}" style="padding:5px 9px; font-size:0.74rem;">2級のみ</button>
+                            <button onclick="setAudioGradeFilter('all')" class="flashcard-btn ${audioGradeFilter === 'all' ? 'primary' : ''}" style="padding:4px 8px; font-size:0.74rem;">全級</button>
+                            <button onclick="setAudioGradeFilter('3級')" class="flashcard-btn ${audioGradeFilter === '3級' ? 'primary' : ''}" style="padding:4px 8px; font-size:0.74rem;">3級のみ</button>
+                            <button onclick="setAudioGradeFilter('2級')" class="flashcard-btn ${audioGradeFilter === '2級' ? 'primary' : ''}" style="padding:4px 8px; font-size:0.74rem;">2級のみ</button>
                         </div>
 
                         <!-- 進捗ステータス -->
                         <div style="display:flex; align-items:center; gap:8px; font-size:0.78rem; font-weight:800; color:#334155;">
-                            <span>残り: <strong style="color:#2563eb; font-size:0.95rem;">${remainingCount}</strong> / ${totalInPool}色</span>
+                            <span>残り: <strong style="color:#2563eb; font-size:0.95rem;">${remainingCount}</strong> / ${totalInPool}${isPccsMode ? ' PCCS' : ' 色'}</span>
                             <span style="color:#cbd5e1;">|</span>
-                            <span style="color:#059669;">覚えた: ${masteredInPool}色</span>
+                            <span style="color:#059669;">覚えた: ${masteredInPool}</span>
                         </div>
 
-                        <!-- 覚えた色リセットボタン -->
-                        ${audioMasteredColors.length > 0 ? `
-                            <button onclick="resetAudioMasteredColors()" class="flashcard-btn" style="padding:5px 8px; font-size:0.72rem; color:#dc2626; border-color:#fca5a5;" title="除外した色をすべて元に戻す">
+                        <!-- 覚えたリセットボタン -->
+                        ${masteredCount > 0 ? `
+                            <button onclick="resetAudioMasteredColors()" class="flashcard-btn" style="padding:4px 8px; font-size:0.72rem; color:#dc2626; border-color:#fca5a5;" title="除外リストをリセット">
                                 ↺ 除外リセット
                             </button>
                         ` : ''}
                     </div>
                 </div>
 
-                <!-- 2. 音声プレーヤーカード本体 -->
+                <!-- 3. 音声プレーヤーカード本体 -->
                 <div class="flashcard-card-box" style="padding:20px; margin-bottom:14px; border:2px solid ${audioIsPlaying ? '#3b82f6' : '#e2e8f0'}; box-shadow:0 4px 12px rgba(0,0,0,0.05); transition:border-color 0.2s;">
                     <!-- カードヘッダー -->
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:6px;">
-                        <div style="display:flex; align-items:center; gap:8px;">
-                            <span class="badge ${gradeBadge}">${current.grade}</span>
-                            <span style="font-size:0.85rem; font-weight:800; color:#1e293b;">
-                                問題 ${audioIndex + 1} / ${remainingCount}
-                            </span>
-                        </div>
+                        <span style="font-size:0.85rem; font-weight:800; color:#1e293b;">
+                            問題 ${audioIndex + 1} / ${remainingCount}
+                        </span>
                         <div>${phaseBadgeHtml}</div>
                     </div>
 
-                    <!-- 由来文 (出題) -->
+                    <!-- 出題エリア -->
                     <div style="margin-bottom:16px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                            <div style="font-size:0.75rem; font-weight:800; color:#64748b;">
-                                【出題：${audioOriginFormat === 'official' ? '原文' : '試験仕様'}】
-                            </div>
-                            <div style="display:inline-flex; background:#f1f5f9; padding:2px; border-radius:6px; border:1px solid #e2e8f0; font-size:0.68rem;">
-                                <button type="button" onclick="setAudioOriginFormat('exam')" style="border:none; padding:2px 7px; border-radius:4px; font-weight:700; cursor:pointer; background:${audioOriginFormat !== 'official' ? '#2563eb' : 'transparent'}; color:${audioOriginFormat !== 'official' ? '#fff' : '#64748b'};">試験仕様</button>
-                                <button type="button" onclick="setAudioOriginFormat('official')" style="border:none; padding:2px 7px; border-radius:4px; font-weight:700; cursor:pointer; background:${audioOriginFormat === 'official' ? '#2563eb' : 'transparent'}; color:${audioOriginFormat === 'official' ? '#fff' : '#64748b'};">原文</button>
-                            </div>
-                        </div>
-                        <div style="font-size:0.95rem; line-height:1.65; color:#1e293b; font-weight:500; background:${audioPhase === 'origin' ? '#eff6ff' : '#f8fafc'}; border:1px solid ${audioPhase === 'origin' ? '#bfdbfe' : '#e2e8f0'}; border-radius:10px; padding:14px; transition:all 0.3s;">
-                            ${displayOrigin}
-                        </div>
+                        ${questionCardHtml}
                     </div>
 
-                    <!-- 正解エリア (Phase === answer またはクリックで開示) -->
+                    <!-- 正解エリア -->
                     <div style="margin-bottom:18px;">
-                        ${isAnswerRevealed ? `
-                            <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
-                                <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
-                                    <div style="font-size:0.75rem; font-weight:800; color:#059669;">【正解発表】</div>
-                                    <div style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</div>
-                                </div>
-                                <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
-                                    <!-- 慣用色カラーチップ -->
-                                    <div style="text-align:center;">
-                                        <div style="width:68px; height:68px; border-radius:10px; background-color:${current.hex}; box-shadow:0 2px 4px rgba(0,0,0,0.15); border:1px solid rgba(0,0,0,0.1);"></div>
-                                        <div style="font-size:0.68rem; font-weight:800; color:#64748b; margin-top:3px;">慣用色見本</div>
-                                    </div>
-                                    <!-- PCCS色カラーチップ群 -->
-                                    <div style="display:flex; gap:6px;">
-                                        ${getColorPccsTokens(current).map(tok => {
-                                            const pHex = getPccsHex(tok);
-                                            const pTxt = getContrastTextColor(pHex);
-                                            return `
-                                                <div style="text-align:center;">
-                                                    <div style="width:68px; height:68px; border-radius:10px; background-color:${pHex}; color:${pTxt}; box-shadow:0 2px 4px rgba(0,0,0,0.15); border:1px solid rgba(0,0,0,0.1); display:flex; flex-direction:column; align-items:center; justify-content:center;">
-                                                        <span style="font-size:0.6rem; opacity:0.85; font-weight:700;">PCCS色</span>
-                                                        <span style="font-size:1.05rem; font-weight:900;">${tok}</span>
-                                                    </div>
-                                                    <div style="font-size:0.68rem; font-weight:800; color:#7c3aed; margin-top:3px;">PCCS見本</div>
-                                                </div>
-                                            `;
-                                        }).join('')}
-                                    </div>
-                                    <div>
-                                        <div style="font-size:1.5rem; font-weight:900; color:#0f172a; line-height:1.2;">
-                                            ${current.clean_name}
-                                        </div>
-                                        ${current.ruby ? `<div style="font-size:0.82rem; color:#64748b; font-weight:700; margin-top:2px;">（${current.ruby}）</div>` : ''}
-                                        <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
-                                            <span class="badge badge-pccs" style="font-size:0.78rem;">PCCS: ${current.pccs} (${formatPccsForSpeech(current.pccs)})</span>
-                                            <span class="badge badge-category" style="font-size:0.74rem;">${current.category}</span>
-                                        </div>
-                                    </div>
-                                </div>
-                                ${current.origin ? `
-                                    <div style="margin-top:10px; padding-top:10px; border-top:1px dashed #e2e8f0; font-size:0.78rem; line-height:1.5; color:#475569;">
-                                        <strong>公式全文:</strong> ${current.origin}
-                                    </div>
-                                ` : ''}
-                            </div>
-                        ` : `
-                            <div onclick="revealAudioAnswerNow()" style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:12px; padding:18px; text-align:center; cursor:pointer; transition:background 0.2s;" title="クリックすると今すぐ正解を表示します">
-                                <div style="font-size:0.85rem; font-weight:800; color:#64748b;">
-                                    ${audioPhase === 'pause' ? '⏳ シンキングタイム中...（タップで今すぐ正解を見る）' : 'タップで正解を表示する ▼'}
-                                </div>
-                                <div style="font-size:0.72rem; color:#94a3b8; margin-top:4px;">音声で自動進行するか、タップすると正解・実際の色が開示されます</div>
-                            </div>
-                        `}
+                        ${answerCardHtml}
                     </div>
 
                     <!-- メイン操作ボタン群 -->
                     <div style="display:flex; gap:8px; justify-content:center; align-items:center; flex-wrap:wrap; margin-bottom:12px;">
-                        <button onclick="prevAudioCard()" class="flashcard-btn" style="padding:10px 14px; font-size:0.85rem;" title="前の色へ">
+                        <button onclick="prevAudioCard()" class="flashcard-btn" style="padding:10px 14px; font-size:0.85rem;" title="前へ">
                             ◀ 前へ
                         </button>
                         <button onclick="toggleAudioPlay()" class="flashcard-btn primary" style="padding:12px 28px; font-size:1.05rem; font-weight:900; background:${audioIsPlaying ? '#f59e0b' : 'linear-gradient(135deg, #2563eb, #1d4ed8)'}; box-shadow:0 4px 10px rgba(37,99,235,0.25);">
                             ${audioIsPlaying ? '⏸ 一時停止' : (audioPhase === 'idle' ? '▶ 音声学習を開始' : '▶ 再開する')}
                         </button>
-                        <button onclick="nextAudioCard(false)" class="flashcard-btn" style="padding:10px 14px; font-size:0.85rem;" title="次の色へ">
+                        <button onclick="nextAudioCard(false)" class="flashcard-btn" style="padding:10px 14px; font-size:0.85rem;" title="次へ">
                             次へ ▶
                         </button>
                         <button onclick="shuffleAudioDeck()" class="flashcard-btn" style="padding:10px 12px; font-size:0.82rem;" title="再生順をシャッフル">
@@ -16986,15 +18021,15 @@ ${exam.colorQuestion.explanation}
                         </button>
                     </div>
 
-                    <!-- ★ 覚えたら除外ボタン (特大・目立つ) -->
+                    <!-- ★ 覚えたら除外ボタン -->
                     <div style="margin-top:12px; border-top:1px solid #f1f5f9; padding-top:12px;">
-                        <button onclick="markCurrentAsMastered()" class="flashcard-btn" style="width:100%; padding:11px 16px; font-size:0.9rem; font-weight:800; background:#f0fdf4; border:1.5px solid #22c55e; color:#15803d; box-shadow:0 2px 4px rgba(34,197,94,0.1); cursor:pointer;" title="この色を覚えて完了とし、再生リストから除外します">
-                            ✓ この色を覚えた！（再生リストから除外）
+                        <button onclick="markCurrentAsMastered()" class="flashcard-btn" style="width:100%; padding:11px 16px; font-size:0.9rem; font-weight:800; background:#f0fdf4; border:1.5px solid #22c55e; color:#15803d; box-shadow:0 2px 4px rgba(34,197,94,0.1); cursor:pointer;" title="覚えたとして除外します">
+                            ✓ ${isPccsMode ? 'このPCCS記号を覚えた！（再生リストから除外）' : 'この色を覚えた！（再生リストから除外）'}
                         </button>
                     </div>
                 </div>
 
-                <!-- 3. 再生・音声設定パネル -->
+                <!-- 4. 再生・音声設定パネル -->
                 <div style="background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px 16px; margin-bottom:14px;">
                     <div style="font-size:0.82rem; font-weight:800; color:#1e293b; margin-bottom:10px;">🎧 再生・リスニング設定</div>
                     <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; font-size:0.76rem;">
@@ -17018,45 +18053,8 @@ ${exam.colorQuestion.explanation}
                                 <button onclick="setAudioRate(1.2)" class="flashcard-btn ${audioRate > 1.05 ? 'primary' : ''}" style="flex:1; padding:4px 6px; font-size:0.72rem;">速め</button>
                             </div>
                         </div>
-
-                        <!-- 自動連続再生 -->
-                        <div>
-                            <div style="color:#64748b; font-weight:700; margin-bottom:4px;">連続再生 (自動送り):</div>
-                            <div style="display:flex; gap:4px;">
-                                <button onclick="setAudioAutoAdvance(true)" class="flashcard-btn ${audioAutoAdvance ? 'primary' : ''}" style="flex:1; padding:4px 6px; font-size:0.72rem;">ON (自動)</button>
-                                <button onclick="setAudioAutoAdvance(false)" class="flashcard-btn ${!audioAutoAdvance ? 'primary' : ''}" style="flex:1; padding:4px 6px; font-size:0.72rem;">OFF (手動)</button>
-                            </div>
-                        </div>
                     </div>
                 </div>
-
-                <!-- 4. 覚えた色（除外リスト）一覧 -->
-                ${audioMasteredColors.length > 0 ? `
-                    <div style="background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px 16px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                            <div style="font-size:0.82rem; font-weight:800; color:#15803d;">
-                                ✓ 覚えた色・除外中リスト (${audioMasteredColors.length}色)
-                            </div>
-                            <button onclick="resetAudioMasteredColors()" class="flashcard-btn" style="padding:4px 8px; font-size:0.72rem; color:#dc2626;">
-                                全て復活させる
-                            </button>
-                        </div>
-                        <div style="display:flex; flex-wrap:wrap; gap:6px; max-height:160px; overflow-y:auto; padding:4px 0;">
-                            ${audioMasteredColors.map(name => {
-                                const cData = allColorData.find(c => c.name === name || c.clean_name === name);
-                                const hex = cData ? cData.hex : '#cbd5e1';
-                                const cname = cData ? cData.clean_name : name;
-                                return `
-                                    <div style="display:inline-flex; align-items:center; gap:6px; background:#f0fdf4; border:1px solid #bbf7d0; border-radius:6px; padding:3px 8px; font-size:0.74rem;">
-                                        <span style="display:inline-block; width:12px; height:12px; border-radius:3px; background:${hex}; border:1px solid rgba(0,0,0,0.1);"></span>
-                                        <strong style="color:#166534;">${cname}</strong>
-                                        <button onclick="unmarkMasteredColor('${name}')" style="border:none; background:transparent; color:#94a3b8; font-weight:900; cursor:pointer; padding:0 2px;" title="再生リストに復元する">×</button>
-                                    </div>
-                                `;
-                            }).join('')}
-                        </div>
-                    </div>
-                ` : ''}
             </div>
         `;
     }
@@ -17635,6 +18633,13 @@ ${exam.colorQuestion.explanation}
 
                     toneGroups.forEach(g => {
                         const items = filteredData.filter(d => d.tones && d.tones.includes(g.key));
+                        // 色番号順 (色相番号順・無彩色は明度順) にソート
+                        items.sort((a, b) => {
+                            const hA = getToneHueNum(a, g.key);
+                            const hB = getToneHueNum(b, g.key);
+                            if (hA !== hB) return hA - hB;
+                            return (a.id || 0) - (b.id || 0) || a.name.localeCompare(b.name, 'ja');
+                        });
                         if (items.length > 0) {
                             gridHtml += `
                                 <div class="group-title">
