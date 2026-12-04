@@ -17725,7 +17725,7 @@ ${exam.colorQuestion.explanation}
         const current = audioDeck[audioIndex] || audioDeck[0];
         const isAnswerRevealed = (audioPhase === 'answer');
 
-        // フェーズ表示バッジ
+        // フェーズ表示バッジ (「問題」「正解」を排除)
         let phaseBadgeHtml = '';
         let phaseQuestionLabel = '色名';
         let phaseAnswerLabel = 'PCCS';
@@ -17758,7 +17758,7 @@ ${exam.colorQuestion.explanation}
             </span>`;
         }
 
-        // 出題カードHTMLの生成 (パターン別)
+        // 出題カードHTMLの生成 (「問題」を排除)
         let questionCardHtml = '';
         if (audioPattern === 'name_to_pccs') {
             // パターン2: 色名 → PCCS
@@ -17823,7 +17823,7 @@ ${exam.colorQuestion.explanation}
             `;
         }
 
-        // 正解発表カードHTMLの生成 (パターン別)
+        // 正解カードHTMLの生成 (「正解」を排除)
         let answerCardHtml = '';
         if (isAnswerRevealed) {
             if (audioPattern === 'pccs_to_names') {
@@ -17857,10 +17857,9 @@ ${exam.colorQuestion.explanation}
                     <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
                         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
                             <div style="font-size:0.82rem; font-weight:800; color:#059669;">【PCCS】</div>
-                            <div style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</div>
+                            <span style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</span>
                         </div>
                         <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
-                            <!-- カラーチップ群 -->
                             <div style="display:flex; gap:6px;">
                                 ${tokens.map(tok => {
                                     const pHex = getPccsHex(tok);
@@ -17897,7 +17896,7 @@ ${exam.colorQuestion.explanation}
                     <div style="background:#fff; border:2px solid #10b981; border-radius:12px; padding:14px; animation:fadeIn 0.3s;">
                         <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-bottom:8px;">
                             <div style="font-size:0.75rem; font-weight:800; color:#059669;">【色名＆PCCS】</div>
-                            <div style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</div>
+                            <span style="font-size:0.72rem; color:#64748b; font-weight:700;">音声読み上げ中</span>
                         </div>
                         <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
                             <div style="text-align:center;">
@@ -17945,43 +17944,6 @@ ${exam.colorQuestion.explanation}
                         ${audioPhase === 'pause' ? `⏳ シンキングタイム中...（${revealLabel}）` : revealLabel}
                     </div>
                     <div style="font-size:0.72rem; color:#94a3b8; margin-top:4px;">音声で自動進行するか、タップすると答えが開示されます</div>
-                </div>
-            `;
-        }
-                                    const pHex = getPccsHex(tok);
-                                    const pTxt = getContrastTextColor(pHex);
-                                    return `
-                                        <div style="text-align:center;">
-                                            <div style="width:68px; height:68px; border-radius:10px; background-color:${pHex}; color:${pTxt}; box-shadow:0 2px 4px rgba(0,0,0,0.15); border:1px solid rgba(0,0,0,0.1); display:flex; flex-direction:column; align-items:center; justify-content:center;">
-                                                <span style="font-size:0.6rem; opacity:0.85; font-weight:700;">PCCS色</span>
-                                                <span style="font-size:1.05rem; font-weight:900;">${tok}</span>
-                                            </div>
-                                            <div style="font-size:0.68rem; font-weight:800; color:#7c3aed; margin-top:3px;">PCCS見本</div>
-                                        </div>
-                                    `;
-                                }).join('')}
-                            </div>
-                            <div>
-                                <div style="font-size:1.5rem; font-weight:900; color:#0f172a; line-height:1.2;">
-                                    ${current.clean_name}
-                                </div>
-                                ${current.ruby ? `<div style="font-size:0.82rem; color:#64748b; font-weight:700; margin-top:2px;">（${current.ruby}）</div>` : ''}
-                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
-                                    <span class="badge badge-pccs" style="font-size:0.78rem;">PCCS: ${current.pccs} (${formatPccsForSpeech(current.pccs)})</span>
-                                    <span class="badge badge-category" style="font-size:0.74rem;">${current.category}</span>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                `;
-            }
-        } else {
-            answerCardHtml = `
-                <div onclick="revealAudioAnswerNow()" style="background:#f8fafc; border:1px dashed #cbd5e1; border-radius:12px; padding:18px; text-align:center; cursor:pointer; transition:background 0.2s;" title="クリックすると今すぐ正解を表示します">
-                    <div style="font-size:0.85rem; font-weight:800; color:#64748b;">
-                        ${audioPhase === 'pause' ? '⏳ シンキングタイム中...（タップで今すぐ正解を見る）' : 'タップで正解を表示する ▼'}
-                    </div>
-                    <div style="font-size:0.72rem; color:#94a3b8; margin-top:4px;">音声で自動進行するか、タップすると正解が開示されます</div>
                 </div>
             `;
         }
